@@ -2424,8 +2424,20 @@ func (p *Package) setBuildInfo(ctx context.Context, f *modfetch.Fetcher, autoVCS
 	}
 	gover.ModSort(sortedMods)
 	deps := make([]*debug.Module, len(sortedMods))
+	var wasmPorts []string
+	recordPort := func(m *debug.Module) {
+		if m.Replace != nil {
+			m = m.Replace
+		}
+		mod := module.Version{Path: m.Path, Version: m.Version}
+		if _, sum := modload.WasmPort(mod); sum != "" {
+			wasmPorts = append(wasmPorts, mod.String()+"="+sum)
+		}
+	}
+	recordPort(&main)
 	for i, mod := range sortedMods {
 		deps[i] = mdeps[mod]
+		recordPort(deps[i])
 	}
 
 	pkgPath := p.ImportPath
@@ -2525,6 +2537,9 @@ func (p *Package) setBuildInfo(ctx context.Context, f *modfetch.Fetcher, autoVCS
 	appendSetting("GOOS", cfg.BuildContext.GOOS)
 	if key, val, _ := cfg.GetArchEnv(); key != "" && val != "" {
 		appendSetting(key, val)
+	}
+	if len(wasmPorts) > 0 {
+		appendSetting("wasmports", strings.Join(wasmPorts, ","))
 	}
 
 	// Add VCS status if all conditions are true:
