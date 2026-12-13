@@ -7,6 +7,7 @@ package syscall
 import (
 	"internal/abi"
 	"runtime"
+	"sync"
 	"unsafe"
 )
 
@@ -25,9 +26,11 @@ func rawVforkSyscall(trap, a1, a2, a3 uintptr) (r1 uintptr, err Errno) {
 	return 0, ENOSYS
 }
 
-const wasmExecStackSize = 64 << 10
+type wasmExecStack [64 << 10]byte
 
-var wasmExecStack [wasmExecStackSize]byte
+var wasmExecStacks = sync.Pool{
+	New: func() any { return new(wasmExecStack) },
+}
 
 type wasmExecArgs struct {
 	stack     uintptr
@@ -117,8 +120,13 @@ func wasmForkAndExec(argv0 *byte, argv, envv []*byte, chroot, dir *byte, attr *P
 		return 0, errno
 	}
 
+	// CLONE_VFORK suspends only the calling thread. Other threads may
+	// start children concurrently, all sharing the parent's linear memory
+	// until exec or exit. Give each child its own stack for that interval.
+	stack := wasmExecStacks.Get().(*wasmExecStack)
+	defer wasmExecStacks.Put(stack)
 	args := wasmExecArgs{
-		stack:     uintptr(unsafe.Pointer(&wasmExecStack[len(wasmExecStack)-16])),
+		stack:     uintptr(unsafe.Pointer(&stack[len(stack)-16])),
 		path:      argv0,
 		argv:      &wargv[0],
 		envv:      &wenvv[0],

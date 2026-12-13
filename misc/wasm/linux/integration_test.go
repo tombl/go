@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -312,6 +313,39 @@ func TestExec(t *testing.T) {
 	if err == nil || !errors.Is(err, syscall.EOPNOTSUPP) {
 		t.Fatalf("unsupported SysProcAttr returned %v", err)
 	}
+}
+
+func TestConcurrentExec(t *testing.T) {
+	// Each child must get its own environment and output pipe, and
+	// pre-exec failures must reach the goroutine that started the child.
+	const rounds = 8
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for worker := range 4 {
+		wg.Go(func() {
+			<-start
+			for i := range rounds {
+				id := strconv.Itoa(worker*rounds + i)
+				cmd := exec.Command("/child", "argument")
+				cmd.Dir = "/"
+				cmd.Env = []string{"GO_WASM_CHILD=" + id}
+				cmd.Stdin = bytes.NewReader(nil)
+				out, err := cmd.Output()
+				if err != nil || string(out) != "child:"+id+" cwd=/\n" {
+					t.Errorf("child %s: output %q, error %v", id, out, err)
+					return
+				}
+				missing := exec.Command("/does-not-exist-" + id)
+				missing.Stdin = bytes.NewReader(nil)
+				if _, err := missing.Output(); !os.IsNotExist(err) {
+					t.Errorf("missing child %s: got %v, want ENOENT", id, err)
+					return
+				}
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
 }
 
 func TestMain(m *testing.M) {
