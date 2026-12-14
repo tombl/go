@@ -36,6 +36,8 @@ const (
 	_SYS_CLOCK_GETTIME64        = 403
 	_SYS_SCHED_YIELD            = 124
 	_SYS_SCHED_GETAFFINITY      = 123
+	_SYS_TKILL                  = 130
+	_SYS_GETTID                 = 178
 	_SYS_RT_SIGACTION           = 134
 	_SYS_RT_SIGPROCMASK         = 135
 	_SYS_CLONE                  = 220
@@ -225,10 +227,16 @@ func sigblock(exiting bool) {
 	rtsigprocmask(_SIG_SETMASK, &sigset_all, nil)
 }
 
-func minit()                {}
-func unminit()              {}
-func mdestroy(mp *m)        {}
-func initsig(bool)          {}
+func minit()         {}
+func unminit()       {}
+func mdestroy(mp *m) {}
+
+// Catch SIGPIPE before a failed write can terminate the process. The os
+// package decides whether EPIPE on stdout or stderr should be fatal.
+func initsig(bool) {
+	sigenable(_SIGPIPE)
+}
+
 func signame(uint32) string { return "" }
 
 const _NSIG = 65
@@ -278,9 +286,15 @@ func newosproc0(stacksize uintptr, fn unsafe.Pointer) {
 
 //go:linkname os_sigpipe os.sigpipe
 func os_sigpipe() {
-	if !signal_ignored(_SIGPIPE) && !sigsend(_SIGPIPE) {
-		exit(2)
+	if signal_ignored(_SIGPIPE) || sigsend(_SIGPIPE) {
+		return
 	}
+	// Restore the default disposition so a shell sees a signal exit.
+	setsig(_SIGPIPE, 0)
+	tid, _, _ := linuxsys.Syscall6(_SYS_GETTID, 0, 0, 0, 0, 0, 0)
+	linuxsys.Syscall6(_SYS_TKILL, tid, _SIGPIPE, 0, 0, 0, 0)
+	// PID 1 may ignore the default action.
+	exit(128 + _SIGPIPE)
 }
 
 //go:linkname syscall_now syscall.now
@@ -303,6 +317,11 @@ func getfp() uintptr { return 0 }
 func setProcessCPUProfiler(int32) {}
 func setThreadCPUProfiler(int32)  {}
 func sigdisable(sig uint32) {
+	// Stop and Reset must leave ordinary writes returning EPIPE.
+	if sig == _SIGPIPE {
+		sigenable(sig)
+		return
+	}
 	if sig >= _NSIG {
 		return
 	}

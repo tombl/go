@@ -237,6 +237,28 @@ func TestConcurrentStackGrowth(t *testing.T) {
 	}
 }
 
+func TestBrokenPipe(t *testing.T) {
+	// PID 1 ignores signals whose default action would terminate the process.
+	cmd := exec.Command("/child", "broken-pipe")
+	cmd.Stdin = os.Stdin
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("broken pipe: %v\n%s", err, out)
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+	defer w.Close()
+	cmd = exec.Command("/child", "argument")
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, w, os.Stderr
+	err = cmd.Run()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGPIPE {
+		t.Fatalf("broken stdout: got %v, want SIGPIPE", err)
+	}
+}
+
 func TestSignalCallback(t *testing.T) {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGUSR1)
