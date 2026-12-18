@@ -826,7 +826,45 @@ func fetch(ld *Loader, ctx context.Context, mod module.Version) (dir string, isL
 	}
 
 	dir, err = ld.Fetcher().Download(ctx, mod)
-	return dir, false, err
+	if err != nil {
+		return dir, false, err
+	}
+	if pdir, ok, err := wasmPort(ctx, mod, dir); err != nil {
+		return "", false, module.VersionError(mod, err)
+	} else if ok {
+		// Like a directory replacement, the prepared tree is not part of
+		// the module cache, so check it for nested modules.
+		return pdir, true, nil
+	}
+	return dir, false, nil
+}
+
+// wasmPortCommands are the commands that load packages from GOWASMPORTS.
+// Commands that write go.mod, go.sum or vendor directories see upstream
+// source.
+var wasmPortCommands = map[string]bool{
+	"build":   true,
+	"install": true,
+	"list":    true,
+	"run":     true,
+	"test":    true,
+	"vet":     true,
+}
+
+// wasmPort returns the GOWASMPORTS tree to load in place of dir, the
+// verified module cache directory of mod, if any. See wasmport.go.
+func wasmPort(ctx context.Context, mod module.Version, dir string) (string, bool, error) {
+	if cfg.BuildContext.GOOS != "linux" || cfg.BuildContext.GOARCH != "wasm32" || !wasmPortCommands[cfg.CmdName] {
+		return "", false, nil
+	}
+	root := cfg.Getenv("GOWASMPORTS")
+	if root == "" {
+		return "", false, nil
+	}
+	return wasmPorts.lookup(root, mod, func() (string, string) {
+		// Download has checked this hash against go.sum and GOSUMDB.
+		return modfetch.Sum(ctx, mod), dir
+	})
 }
 
 // mustHaveSums reports whether we require that all checksums

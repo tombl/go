@@ -168,24 +168,31 @@ func rconv(r int) string {
 }
 
 var unaryDst = map[obj.As]bool{
-	ASet:          true,
-	ATee:          true,
-	ACall:         true,
-	ACallIndirect: true,
-	ABr:           true,
-	ABrIf:         true,
-	ABrTable:      true,
-	AI32Store:     true,
-	AI64Store:     true,
-	AF32Store:     true,
-	AF64Store:     true,
-	AI32Store8:    true,
-	AI32Store16:   true,
-	AI64Store8:    true,
-	AI64Store16:   true,
-	AI64Store32:   true,
-	AV128Store:    true,
-	ACALLNORESUME: true,
+	ASet:              true,
+	ATee:              true,
+	ACall:             true,
+	ACallIndirect:     true,
+	ABr:               true,
+	ABrIf:             true,
+	ABrTable:          true,
+	AI32Store:         true,
+	AI64Store:         true,
+	AF32Store:         true,
+	AF64Store:         true,
+	AI32Store8:        true,
+	AI32Store16:       true,
+	AI64Store8:        true,
+	AI64Store16:       true,
+	AI64Store32:       true,
+	AV128Store:        true,
+	AI32StoreAtomic:   true,
+	AI64StoreAtomic:   true,
+	AI32StoreAtomic8:  true,
+	AI32StoreAtomic16: true,
+	AI64StoreAtomic8:  true,
+	AI64StoreAtomic16: true,
+	AI64StoreAtomic32: true,
+	ACALLNORESUME:     true,
 }
 
 var Linkwasm = obj.LinkArch{
@@ -565,6 +572,7 @@ func preprocess(ctxt *obj.Link, s *obj.LSym, newprog obj.ProgAlloc) {
 
 	if needMoreStack {
 		p := pMorestack
+		stackNosplit := int64(objabi.StackNosplit(false))
 
 		// With GOWASM=stackswitch, morestack returns to the
 		// prologue, which loops to check again, as on other
@@ -588,6 +596,20 @@ func preprocess(ctxt *obj.Link, s *obj.LSym, newprog obj.ProgAlloc) {
 			p = appendp(p, AI32WrapI64)
 			p = appendp(p, AI32Load, constAddr(2*int64(ctxt.Arch.PtrSize))) // G.stackguard0
 			p = appendp(p, AI32LeU)
+
+			// A goroutine may resume in a different WebAssembly instance after
+			// another M grew or shrank its stack. Keep stackguard0 for cooperative
+			// preemption, but also enforce the bound derived from the authoritative
+			// stack.lo. In particular, a stale guard must never allow SP to cross
+			// the bottom of the current stack.
+			p = appendp(p, AGet, regAddr(REG_SP))
+			p = appendp(p, AGet, regAddr(REGG))
+			p = appendp(p, AI32WrapI64)
+			p = appendp(p, AI32Load, constAddr(0)) // G.stack.lo
+			p = appendp(p, AI32Const, constAddr(stackNosplit+abi.StackSmall))
+			p = appendp(p, AI32Add)
+			p = appendp(p, AI32LeU)
+			p = appendp(p, AI32Or)
 		} else {
 			// large stack: SP-framesize <= stackguard-StackSmall
 			//              SP <= stackguard+(framesize-StackSmall)
@@ -606,6 +628,15 @@ func preprocess(ctxt *obj.Link, s *obj.LSym, newprog obj.ProgAlloc) {
 			p = appendp(p, AI32Const, constAddr(framesize-abi.StackSmall))
 			p = appendp(p, AI32Add)
 			p = appendp(p, AI32LeU)
+
+			p = appendp(p, AGet, regAddr(REG_SP))
+			p = appendp(p, AGet, regAddr(REGG))
+			p = appendp(p, AI32WrapI64)
+			p = appendp(p, AI32Load, constAddr(0)) // G.stack.lo
+			p = appendp(p, AI32Const, constAddr(stackNosplit+framesize))
+			p = appendp(p, AI32Add)
+			p = appendp(p, AI32LeU)
+			p = appendp(p, AI32Or)
 		}
 		// TODO(neelance): handle wraparound case
 
@@ -867,7 +898,9 @@ func preprocess(ctxt *obj.Link, s *obj.LSym, newprog obj.ProgAlloc) {
 		case AI32Load, AI64Load, AF32Load, AF64Load, AI32Load8S, AI32Load8U, AI32Load16S, AI32Load16U,
 			AI64Load8S, AI64Load8U, AI64Load16S, AI64Load16U, AI64Load32S, AI64Load32U, AV128Load,
 			AV128Load8x8S, AV128Load8x8U, AV128Load16x4S, AV128Load16x4U, AV128Load32x2S, AV128Load32x2U,
-			AV128Load8Splat, AV128Load16Splat, AV128Load32Splat, AV128Load64Splat, AV128Load32Zero, AV128Load64Zero:
+			AV128Load8Splat, AV128Load16Splat, AV128Load32Splat, AV128Load64Splat, AV128Load32Zero, AV128Load64Zero,
+			AI32LoadAtomic, AI64LoadAtomic, AI32LoadAtomic8U, AI32LoadAtomic16U,
+			AI64LoadAtomic8U, AI64LoadAtomic16U, AI64LoadAtomic32U:
 			if p.From.Type == obj.TYPE_MEM {
 				as := p.As
 				from := p.From
@@ -1541,6 +1574,7 @@ func regAddr(reg int16) obj.Addr {
 // wasmFuncTypes in cmd/link/internal/wasm.
 var notUsePC_B = map[string]bool{
 	"_rt0_wasm_js":            true,
+	"_rt0_wasm32_linux":       true,
 	"_rt0_wasm_wasip1":        true,
 	"_rt0_wasm_wasip1_lib":    true,
 	"_rt0_wasm32_wasip1":      true,
@@ -1548,6 +1582,9 @@ var notUsePC_B = map[string]bool{
 	"wasm_export_run":         true,
 	"wasm_export_resume":      true,
 	"wasm_export_getsp":       true,
+	"runtime.wasmMstart":      true,
+	"runtime.wasmSigtramp":    true,
+	"syscall.wasmExecChild":   true,
 	"wasm_pc_f_loop":          true,
 	"wasm_pc_f_loop_export":   true,
 	"wasm_export_call":        true,
@@ -1573,6 +1610,11 @@ var notUsePC_B = map[string]bool{
 	"wasm_resume":             true,
 	"wasm_host_loop":          true,
 	"wasm_unwind_stop":        true,
+	"_cgo_topofstack":         true,
+	"crosscall1":              true,
+	"crosscall2":              true,
+	"runtime.wasmSetgGCC":     true,
+	"__main_argc_argv_envp":   true,
 }
 
 func assemble(ctxt *obj.Link, s *obj.LSym, newprog obj.ProgAlloc) {
@@ -1609,10 +1651,12 @@ func assemble(ctxt *obj.Link, s *obj.LSym, newprog obj.ProgAlloc) {
 	// Keep in sync with notUsePC_B and with wasmFuncTypes in cmd/link/internal/wasm.
 	switch s.Name {
 	case "_rt0_wasm_js", "_rt0_wasm_wasip1", "_rt0_wasm_wasip1_lib",
-		"_rt0_wasm32_wasip1", "_rt0_wasm32_wasip1_lib",
+		"_rt0_wasm32_linux", "_rt0_wasm32_wasip1", "_rt0_wasm32_wasip1_lib",
 		"wasm_export_run", "wasm_export_resume", "wasm_export_getsp",
 		"runtime.wasmDiv", "runtime.wasmTruncS", "runtime.wasmTruncU", "memeqbody",
-		"wasm_unwind_stop":
+		"wasm_unwind_stop",
+		"_cgo_topofstack", "crosscall1", "crosscall2", "runtime.wasmSetgGCC", "__main_argc_argv_envp",
+		"syscall.wasmExecChild":
 		varDecls = []*varDecl{}
 		useAssemblyRegMap()
 	case "wasm_scheduler_loop":
@@ -1630,6 +1674,12 @@ func assemble(ctxt *obj.Link, s *obj.LSym, newprog obj.ProgAlloc) {
 	case "wasm_resume":
 		// R0 is the i32 slot parameter.
 		varDecls = []*varDecl{{count: 1, typ: contRef}, {count: 1, typ: i32}} // R1, R2
+		useAssemblyRegMap()
+	case "runtime.wasmMstart":
+		varDecls = []*varDecl{{count: 3, typ: i64}}
+		useAssemblyRegMap()
+	case "runtime.wasmSigtramp":
+		varDecls = []*varDecl{{count: 5, typ: i64}}
 		useAssemblyRegMap()
 	case "wasm_pc_f_loop_export":
 		varDecls = []*varDecl{{count: 2, typ: i32}}
@@ -1956,7 +2006,17 @@ func assemble(ctxt *obj.Link, s *obj.LSym, newprog obj.ProgAlloc) {
 		case AI32Load, AI64Load, AF32Load, AF64Load, AI32Load8S, AI32Load8U, AI32Load16S, AI32Load16U,
 			AI64Load8S, AI64Load8U, AI64Load16S, AI64Load16U, AI64Load32S, AI64Load32U, AV128Load,
 			AV128Load8x8S, AV128Load8x8U, AV128Load16x4S, AV128Load16x4U, AV128Load32x2S, AV128Load32x2U,
-			AV128Load8Splat, AV128Load16Splat, AV128Load32Splat, AV128Load64Splat, AV128Load32Zero, AV128Load64Zero:
+			AV128Load8Splat, AV128Load16Splat, AV128Load32Splat, AV128Load64Splat, AV128Load32Zero, AV128Load64Zero,
+			AAtomicNotify, AAtomicWait32, AAtomicWait64,
+			AI32LoadAtomic, AI64LoadAtomic, AI32LoadAtomic8U, AI32LoadAtomic16U,
+			AI64LoadAtomic8U, AI64LoadAtomic16U, AI64LoadAtomic32U,
+			AI32AddRmw, AI64AddRmw, AI32AddRmw8U, AI32AddRmw16U, AI64AddRmw8U, AI64AddRmw16U, AI64AddRmw32U,
+			AI32SubRmw, AI64SubRmw, AI32SubRmw8U, AI32SubRmw16U, AI64SubRmw8U, AI64SubRmw16U, AI64SubRmw32U,
+			AI32AndRmw, AI64AndRmw, AI32AndRmw8U, AI32AndRmw16U, AI64AndRmw8U, AI64AndRmw16U, AI64AndRmw32U,
+			AI32OrRmw, AI64OrRmw, AI32OrRmw8U, AI32OrRmw16U, AI64OrRmw8U, AI64OrRmw16U, AI64OrRmw32U,
+			AI32XorRmw, AI64XorRmw, AI32XorRmw8U, AI32XorRmw16U, AI64XorRmw8U, AI64XorRmw16U, AI64XorRmw32U,
+			AI32Xchg, AI64Xchg, AI32Xchg8U, AI32Xchg16U, AI64Xchg8U, AI64Xchg16U, AI64Xchg32U,
+			AI32Cmpxchg, AI64Cmpxchg, AI32Cmpxchg8U, AI32Cmpxchg16U, AI64Cmpxchg8U, AI64Cmpxchg16U, AI64Cmpxchg32U:
 			if p.From.Type != obj.TYPE_CONST {
 				ctxt.Diag("%v: bad type for *Load, wanted TYPE_CONST, got %v", p, p.From.Type)
 				continue
@@ -1968,7 +2028,9 @@ func assemble(ctxt *obj.Link, s *obj.LSym, newprog obj.ProgAlloc) {
 			writeUleb128(w, align(p.As))
 			writeUleb128(w, uint64(p.From.Offset))
 
-		case AI32Store, AI64Store, AF32Store, AF64Store, AI32Store8, AI32Store16, AI64Store8, AI64Store16, AI64Store32, AV128Store:
+		case AI32Store, AI64Store, AF32Store, AF64Store, AI32Store8, AI32Store16, AI64Store8, AI64Store16, AI64Store32, AV128Store,
+			AI32StoreAtomic, AI64StoreAtomic, AI32StoreAtomic8, AI32StoreAtomic16,
+			AI64StoreAtomic8, AI64StoreAtomic16, AI64StoreAtomic32:
 			if p.To.Offset < 0 || p.To.Offset > math.MaxUint32 {
 				ctxt.Diag("bad offset in %v", p)
 				continue
@@ -2019,6 +2081,9 @@ func assemble(ctxt *obj.Link, s *obj.LSym, newprog obj.ProgAlloc) {
 			w.WriteByte(0x00)                  // "on" clause with handler, not switch
 			writeUleb128(w, YieldTagIndex)     // tag $yield ->
 			w.WriteByte(0x00)                  //   label 0  (hard-coded for wasm_resume in stackswitch_wasm.s)
+
+		case AAtomicFence:
+			w.WriteByte(0x00)
 
 		case AMemoryCopy:
 			w.WriteByte(0x00)
@@ -2088,6 +2153,12 @@ func writeOpcode(w *bytes.Buffer, as obj.As) {
 		// index order, so one subtraction covers all of them.
 		w.WriteByte(0xFD)
 		writeUleb128(w, uint64(as-AV128Load))
+	case as <= AAtomicFence:
+		w.WriteByte(0xFE)
+		writeUleb128(w, uint64(as-AAtomicNotify))
+	case as <= AI64Cmpxchg32U:
+		w.WriteByte(0xFE)
+		writeUleb128(w, uint64(as-AI32LoadAtomic+0x10))
 
 	default:
 		panic(fmt.Sprintf("unexpected assembler op: %s", as))
@@ -2143,6 +2214,25 @@ func align(as obj.As) uint64 {
 		return 3
 	case AV128Load, AV128Store:
 		return 0 // TODO do we want more alignment
+	case AI32LoadAtomic8U, AI64LoadAtomic8U, AI32StoreAtomic8, AI64StoreAtomic8,
+		AI32AddRmw8U, AI64AddRmw8U, AI32SubRmw8U, AI64SubRmw8U,
+		AI32AndRmw8U, AI64AndRmw8U, AI32OrRmw8U, AI64OrRmw8U,
+		AI32XorRmw8U, AI64XorRmw8U, AI32Xchg8U, AI64Xchg8U,
+		AI32Cmpxchg8U, AI64Cmpxchg8U:
+		return 0
+	case AI32LoadAtomic16U, AI64LoadAtomic16U, AI32StoreAtomic16, AI64StoreAtomic16,
+		AI32AddRmw16U, AI64AddRmw16U, AI32SubRmw16U, AI64SubRmw16U,
+		AI32AndRmw16U, AI64AndRmw16U, AI32OrRmw16U, AI64OrRmw16U,
+		AI32XorRmw16U, AI64XorRmw16U, AI32Xchg16U, AI64Xchg16U,
+		AI32Cmpxchg16U, AI64Cmpxchg16U:
+		return 1
+	case AAtomicNotify, AAtomicWait32, AI32LoadAtomic, AI32StoreAtomic, AI64LoadAtomic32U, AI64StoreAtomic32,
+		AI32AddRmw, AI32SubRmw, AI32AndRmw, AI32OrRmw, AI32XorRmw, AI32Xchg, AI32Cmpxchg,
+		AI64AddRmw32U, AI64SubRmw32U, AI64AndRmw32U, AI64OrRmw32U, AI64XorRmw32U, AI64Xchg32U, AI64Cmpxchg32U:
+		return 2
+	case AAtomicWait64, AI64LoadAtomic, AI64StoreAtomic,
+		AI64AddRmw, AI64SubRmw, AI64AndRmw, AI64OrRmw, AI64XorRmw, AI64Xchg, AI64Cmpxchg:
+		return 3
 	default:
 		panic("align: bad op")
 	}

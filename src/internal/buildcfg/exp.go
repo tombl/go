@@ -87,7 +87,7 @@ func ParseGOEXPERIMENT(goos, goarch, goexp string) (*ExperimentFlags, error) {
 		JSONv2:                true,
 		MapSplitGroup:         true,
 		GoListExportNewFormat: true,
-		RuntimeCgoPurego:      true,
+		RuntimeCgoPurego:      goos != "linux" || goarch != "wasm32", // linux/wasm32 keeps the C runtime/cgo
 		SIMDStable:            true,
 		TrimBuildCache:        true,
 	}

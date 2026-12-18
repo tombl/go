@@ -37,49 +37,58 @@ typedef struct {
   } else                           \
     x->retval = ret
 
-void
+CGO_ASMCGOCALL_RETURN_TYPE
 _cgo_libc_setegid(argset_t* x) {
 	SET_RETVAL(setegid((gid_t) x->args[0]));
+	CGO_ASMCGOCALL_RETURN;
 }
 
-void
+CGO_ASMCGOCALL_RETURN_TYPE
 _cgo_libc_seteuid(argset_t* x) {
 	SET_RETVAL(seteuid((uid_t) x->args[0]));
+	CGO_ASMCGOCALL_RETURN;
 }
 
-void
+CGO_ASMCGOCALL_RETURN_TYPE
 _cgo_libc_setgid(argset_t* x) {
 	SET_RETVAL(setgid((gid_t) x->args[0]));
+	CGO_ASMCGOCALL_RETURN;
 }
 
-void
+CGO_ASMCGOCALL_RETURN_TYPE
 _cgo_libc_setgroups(argset_t* x) {
 	SET_RETVAL(setgroups((size_t) x->args[0], (const gid_t *) x->args[1]));
+	CGO_ASMCGOCALL_RETURN;
 }
 
-void
+CGO_ASMCGOCALL_RETURN_TYPE
 _cgo_libc_setregid(argset_t* x) {
 	SET_RETVAL(setregid((gid_t) x->args[0], (gid_t) x->args[1]));
+	CGO_ASMCGOCALL_RETURN;
 }
 
-void
+CGO_ASMCGOCALL_RETURN_TYPE
 _cgo_libc_setresgid(argset_t* x) {
 	SET_RETVAL(setresgid((gid_t) x->args[0], (gid_t) x->args[1],
 			     (gid_t) x->args[2]));
+	CGO_ASMCGOCALL_RETURN;
 }
 
-void
+CGO_ASMCGOCALL_RETURN_TYPE
 _cgo_libc_setresuid(argset_t* x) {
 	SET_RETVAL(setresuid((uid_t) x->args[0], (uid_t) x->args[1],
 			     (uid_t) x->args[2]));
+	CGO_ASMCGOCALL_RETURN;
 }
 
-void
+CGO_ASMCGOCALL_RETURN_TYPE
 _cgo_libc_setreuid(argset_t* x) {
 	SET_RETVAL(setreuid((uid_t) x->args[0], (uid_t) x->args[1]));
+	CGO_ASMCGOCALL_RETURN;
 }
 
-void
+CGO_ASMCGOCALL_RETURN_TYPE
 _cgo_libc_setuid(argset_t* x) {
 	SET_RETVAL(setuid((uid_t) x->args[0]));
+	CGO_ASMCGOCALL_RETURN;
 }

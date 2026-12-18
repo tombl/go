@@ -60,7 +60,19 @@ func PackageModuleInfo(ld *Loader, ctx context.Context, pkgpath string) *modinfo
 	}
 
 	rs := LoadModFile(ld, ctx)
-	return moduleInfo(ld, ctx, rs, m, 0, nil)
+	info := moduleInfo(ld, ctx, rs, m, 0, nil)
+	// Report the tree that provided the package, retaining the upstream
+	// go.mod and checksums from the module cache.
+	if r := info.Replace; r != nil {
+		m = module.Version{Path: r.Path, Version: r.Version}
+	}
+	if dir, _ := WasmPort(m); dir != "" {
+		info.Dir = dir
+		if info.Replace != nil {
+			info.Replace.Dir = dir
+		}
+	}
+	return info
 }
 
 // PackageModRoot returns the module root directory for the module that provides
