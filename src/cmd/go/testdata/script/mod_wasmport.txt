@@ -1,0 +1,141 @@
+# GOWASMPORTS: when loading packages for GOOS=linux GOARCH=wasm32, a verified
+# module version listed in $GOWASMPORTS/ports.txt is loaded from its prepared
+# source tree. See cmd/go/internal/modload/wasmport.go.
+
+env GOWASMPORTS=$GOPATH${/}src${/}ports
+go env GOWASMPORTS
+stdout '[/\\]src[/\\]ports$'
+go env -changed GOWASMPORTS
+stdout 'GOWASMPORTS='
+! go env -w GOWASMPORTS=./ports
+stderr 'GOWASMPORTS entry is relative; must be absolute path'
+cp ports/ok.txt ports/ports.txt
+cd m
+cp go.sum $WORK${/}go.sum.orig
+
+# Other targets use the module cache.
+env GOOS=linux
+env GOARCH=amd64
+go list -f '{{.Dir}}' example.com/version
+stdout '[/\\]pkg[/\\]mod[/\\]example.com[/\\]version@v1.1.0$'
+
+env GOARCH=wasm32
+go list -f '{{.Dir}} {{.GoFiles}}' example.com/version
+stdout '[/\\]ports[/\\]example.com[/\\]version@v1.1.0 \[port.go version.go\]$'
+go list -f '{{eq .Dir .Root}} {{eq .Root .Module.Dir}} {{.Module.Sum}} {{.Module.GoMod}}' example.com/version
+stdout '^true true h1:VdPn.*[/\\]@v[/\\]v1.1.0.mod$'
+cmp go.sum $WORK${/}go.sum.orig
+go mod verify
+stdout '^all modules verified$'
+
+# An overlay must not bypass verification of the prepared source.
+! go list -overlay=overlay.json example.com/version
+stderr 'overlay contains a replacement for .*port.go.*GOWASMPORTS'
+
+# Without GOWASMPORTS, resolution is unchanged.
+env GOWASMPORTS=
+go env -changed GOWASMPORTS
+! stdout 'GOWASMPORTS='
+go list -f '{{.Dir}}' example.com/version
+stdout '[/\\]pkg[/\\]mod[/\\]example.com[/\\]version@v1.1.0$'
+env GOWASMPORTS=$GOPATH${/}src${/}ports
+
+# go mod vendor copies upstream source, and vendored builds are left alone.
+go mod vendor
+exists vendor/example.com/version/version.go
+! exists vendor/example.com/version/port.go
+go list -mod=vendor -f '{{.Dir}}' example.com/version
+stdout '[/\\]vendor[/\\]example.com[/\\]version$'
+rm vendor
+
+# Directory replacements are respected.
+go mod edit -replace example.com/version=../local
+go list -f '{{.Dir}}' example.com/version
+stdout '[/\\]local$'
+go mod edit -dropreplace example.com/version
+
+# A listed module path without the selected version is an error.
+cp ../ports/missing.txt ../ports/ports.txt
+! go list example.com/version
+stderr 'example.com/version@v1.1.0: no linux/wasm32 port in GOWASMPORTS \(ported versions: v1.0.0\)'
+
+# The port must have been prepared from the verified module.
+cp ../ports/identity.txt ../ports/ports.txt
+! go list example.com/version
+stderr 'example.com/version@v1.1.0: linux/wasm32 port in GOWASMPORTS was prepared from h1:AAAA'
+
+# The prepared tree must match its recorded hash.
+cp ../ports/tampered.txt ../ports/ports.txt
+! go list example.com/version
+stderr 'but ports.txt records h1:VdPn'
+
+# The port must not change go.mod.
+cp ../ports/ok.txt ../ports/ports.txt
+cp ../gomod.extra ../ports/example.com/version@v1.1.0/go.mod
+! go list example.com/version
+stderr 'example.com/version@v1.1.0: linux/wasm32 port in GOWASMPORTS changes go.mod'
+rm ../ports/example.com/version@v1.1.0/go.mod
+
+# A versioned replacement uses the prepared tree for the replacement version.
+go mod edit -require=example.com/version@v1.0.0 -replace=example.com/version@v1.0.0=example.com/version@v1.1.0
+go list -f '{{.Dir}} {{eq .Dir .Root}} {{eq .Root .Module.Dir}} {{eq .Module.Dir .Module.Replace.Dir}} {{.Module.Replace.Sum}}' example.com/version
+stdout '[/\\]ports[/\\]example.com[/\\]version@v1.1.0 true true true h1:VdPn'
+
+# The program only compiles against the prepared tree.
+[short] skip 'builds for linux/wasm32'
+go build -o m.wasm .
+grep -q 'wasmports=example.com/version@v1.1.0=h1:voqGOEA7oxM5UYBD\+FXzCNNkoHNIUQyGmEDW\+lOICbo=' m.wasm
+
+# Record the port even when it supplies the command itself.
+go build -o cmd.wasm example.com/version/cmd
+grep -q 'wasmports=example.com/version@v1.1.0=h1:voqGOEA7oxM5UYBD\+FXzCNNkoHNIUQyGmEDW\+lOICbo=' cmd.wasm
+
+env GOWASMPORTS=
+! go build -o m.wasm .
+stderr 'undefined: version.Port'
+
+-- m/go.mod --
+module m
+
+go 1.21
+
+require example.com/version v1.1.0
+-- m/go.sum --
+example.com/version v1.1.0 h1:VdPnGmIF1NJrntStkxGrF3L/OfhaL567VzCjncGUgtM=
+example.com/version v1.1.0/go.mod h1:S7K9BnT4o5wT4PCczXPfWVzpjD4ud4e7AJMQJEgiu2Q=
+-- m/overlay.json --
+{"Replace": {"../ports/example.com/version@v1.1.0/port.go": "../local/version.go"}}
+-- m/main.go --
+package main
+
+import "example.com/version"
+
+func main() { println(version.V, version.Port) }
+-- local/go.mod --
+module example.com/version
+-- local/version.go --
+package version
+-- gomod.extra --
+module example.com/version
+-- ports/ok.txt --
+# module version upstream-hash port-hash
+example.com/version v1.1.0 h1:VdPnGmIF1NJrntStkxGrF3L/OfhaL567VzCjncGUgtM= h1:voqGOEA7oxM5UYBD+FXzCNNkoHNIUQyGmEDW+lOICbo=
+-- ports/missing.txt --
+example.com/version v1.0.0 h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+-- ports/identity.txt --
+example.com/version v1.1.0 h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= h1:voqGOEA7oxM5UYBD+FXzCNNkoHNIUQyGmEDW+lOICbo=
+-- ports/tampered.txt --
+example.com/version v1.1.0 h1:VdPnGmIF1NJrntStkxGrF3L/OfhaL567VzCjncGUgtM= h1:VdPnGmIF1NJrntStkxGrF3L/OfhaL567VzCjncGUgtM=
+-- ports/example.com/version@v1.1.0/version.go --
+package version
+
+const V = "v1.1.0"
+-- ports/example.com/version@v1.1.0/port.go --
+package version
+
+// Port is only defined by the prepared linux/wasm32 tree.
+const Port = true
+-- ports/example.com/version@v1.1.0/cmd/main.go --
+package main
+
+func main() {}

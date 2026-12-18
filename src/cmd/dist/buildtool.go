@@ -167,6 +167,7 @@ var bootstrapDirs = []string{
 	"internal/trace/traceviewer/format",
 	"internal/types/errors",
 	"internal/unsafeheader",
+	"internal/wasmobj",
 	"internal/xcoff",
 	"internal/zstd",
 	"math/bits",

@@ -2607,6 +2607,13 @@
 //	GOWASM
 //		For GOARCH=wasm, comma-separated list of experimental WebAssembly features to use.
 //		The only supported value is stackswitch.
+//	GOWASMPORTS
+//		For GOOS=linux GOARCH=wasm32, an absolute path to a directory of source
+//		trees prepared for exact module versions, indexed by ports.txt.
+//		After a listed module version is downloaded and verified as usual,
+//		build, install, list, run, test and vet load its packages from the
+//		prepared tree, which must have the same go.mod. Main modules,
+//		directory replacements and vendored builds are not affected.
 //
 // Environment variables for use with code coverage:
 //

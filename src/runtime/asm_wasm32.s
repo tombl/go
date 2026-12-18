@@ -14,7 +14,13 @@ TEXT runtime·rt0_go(SB), NOSPLIT|NOFRAME|TOPFRAME, $0
 	MOVW $runtime·m0(SB), runtime·g0+g_m(SB)
 	// set g to g0
 	MOVD $runtime·g0(SB), g
+#ifdef GOOS_linux
+	CALLNORESUME runtime·cgoInitWasm(SB)
+#endif
 	CALLNORESUME runtime·check(SB)
+#ifdef GOOS_linux
+	CALLNORESUME runtime·args(SB)
+#endif
 	CALLNORESUME runtime·osinit(SB)
 	CALLNORESUME runtime·schedinit(SB)
 	MOVD $runtime·mainFunc(SB), R0
@@ -292,8 +298,10 @@ TEXT runtime·morestack_noctxt(SB),NOSPLIT,$0
 	MOVD $0, CTXT
 	JMP runtime·morestack(SB)
 
+#ifndef GOOS_linux // see rt0_linux_wasm32.s
 TEXT ·asmcgocall(SB), NOSPLIT, $0-0
 	UNDEF
+#endif
 
 #define DISPATCH(NAME, MAXSIZE) \
 	Get R0; \
@@ -435,8 +443,10 @@ TEXT runtime·goexit(SB), NOSPLIT|TOPFRAME, $0-0
 	CALL runtime·goexit1(SB) // does not return
 	UNDEF
 
+#ifndef GOOS_linux // see rt0_linux_wasm32.s
 TEXT runtime·cgocallback(SB), NOSPLIT, $0-12
 	UNDEF
+#endif
 
 // Called from generated code with the index high word, index low word,
 // and bound in three 32-bit stack slots. PCDATA_PanicBounds describes

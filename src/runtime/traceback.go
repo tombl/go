@@ -1722,7 +1722,6 @@ func SetCgoTraceback(version int, traceback, context, symbolizer unsafe.Pointer)
 	if version != 0 {
 		panic("unsupported version")
 	}
-
 	if cgoTraceback != nil && cgoTraceback != traceback ||
 		cgoContext != nil && cgoContext != context ||
 		cgoSymbolizer != nil && cgoSymbolizer != symbolizer {

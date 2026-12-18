@@ -262,7 +262,13 @@ type Loader struct {
 	// CgoExports records cgo-exported symbols by SymName.
 	CgoExports map[string]Sym
 
-	WasmExports []Sym
+	WasmExports    []Sym
+	wasmType       map[Sym]Sym            // WebAssembly host-object function types
+	wasmTypeData   map[Sym][]byte         // retained after external symbol data is emitted
+	wasmHostImport map[Sym]obj.WasmImport // native WebAssembly imports from host objects
+	wasmTLSData    []byte                 // LLVM TLS initialization image for cgo
+	wasmTLSAlign   uint32                 // byte alignment of wasmTLSData
+	wasmInitFuncs  []WasmInitFunc         // native constructors in priority order
 
 	// sizeFixups records symbols that we need to fix up the size
 	// after loading. It is very rarely needed, only for a DATA symbol
@@ -278,6 +284,13 @@ type Loader struct {
 
 	npkgsyms    int // number of package symbols, for accounting
 	nhashedsyms int // number of hashed symbols, for accounting
+}
+
+// WasmInitFunc describes a native constructor retained from a relocatable
+// WebAssembly object's linking section.
+type WasmInitFunc struct {
+	Priority uint32
+	Sym      Sym
 }
 
 const (
@@ -1743,7 +1756,70 @@ func (l *Loader) WasmImportSym(fnSymIdx Sym) Sym {
 }
 
 func (l *Loader) WasmTypeSym(s Sym) Sym {
+	if t := l.wasmType[s]; t != 0 {
+		return t
+	}
 	return l.aux1(s, goobj.AuxWasmType)
+}
+
+// SetWasmTypeSym associates a WebAssembly host-object function with its
+// serialized function-type symbol.
+func (l *Loader) SetWasmTypeSym(s, typeSym Sym) {
+	if l.wasmType == nil {
+		l.wasmType = make(map[Sym]Sym)
+	}
+	l.wasmType[s] = typeSym
+}
+
+// SetWasmTypeData retains serialized WebAssembly type data through the data
+// emission pass, which releases ordinary external-symbol payloads.
+func (l *Loader) SetWasmTypeData(s Sym, data []byte) {
+	if l.wasmTypeData == nil {
+		l.wasmTypeData = make(map[Sym][]byte)
+	}
+	l.wasmTypeData[s] = append([]byte(nil), data...)
+}
+
+// SetWasmHostImport records a native WebAssembly import referenced by a host
+// object. Unlike a Go wasmimport stub, the symbol itself has no Go body.
+func (l *Loader) SetWasmHostImport(s Sym, wi obj.WasmImport) {
+	if l.wasmHostImport == nil {
+		l.wasmHostImport = make(map[Sym]obj.WasmImport)
+	}
+	l.wasmHostImport[s] = wi
+}
+
+// WasmHostImport returns native import metadata for a host-object symbol.
+func (l *Loader) WasmHostImport(s Sym) (obj.WasmImport, bool) {
+	wi, ok := l.wasmHostImport[s]
+	return wi, ok
+}
+
+// WasmTypeData returns serialized WebAssembly type data.
+func (l *Loader) WasmTypeData(s Sym) []byte {
+	if data := l.wasmTypeData[s]; data != nil {
+		return data
+	}
+	return l.Data(s)
+}
+
+// SetWasmTLS records the complete LLVM TLS initialization image produced by
+// the aggregate static-cgo link.
+func (l *Loader) SetWasmTLS(data []byte, align uint32) {
+	l.wasmTLSData = append([]byte(nil), data...)
+	l.wasmTLSAlign = align
+}
+
+func (l *Loader) WasmTLS() ([]byte, uint32) {
+	return l.wasmTLSData, l.wasmTLSAlign
+}
+
+func (l *Loader) AddWasmInitFunc(priority uint32, s Sym) {
+	l.wasmInitFuncs = append(l.wasmInitFuncs, WasmInitFunc{Priority: priority, Sym: s})
+}
+
+func (l *Loader) WasmInitFuncs() []WasmInitFunc {
+	return l.wasmInitFuncs
 }
 
 // SEHUnwindSym returns the auxiliary SEH unwind symbol associated with
