@@ -3014,7 +3014,11 @@ func newm1(mp *m) {
 			var ts cgothreadstart
 			ts.g.set(mp.g0)
 			ts.tls = (*uint64)(unsafe.Pointer(&mp.tls[0]))
-			ts.fn = unsafe.Pointer(funcHandle(abi.FuncPCABI0(mstart)))
+			ts.fn = unsafe.Pointer(abi.FuncPCABI0(mstart))
+			if GOOS == "linux" && GOARCH == "wasm32" {
+				// C starts the thread through the function table.
+				ts.fn = unsafe.Pointer(funcHandle(abi.FuncPCABI0(mstart)))
+			}
 			if msanenabled {
 				msanwrite(unsafe.Pointer(&ts), unsafe.Sizeof(ts))
 			}

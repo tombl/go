@@ -291,7 +291,7 @@ func sysReserveAlignedSbrk(size, align uintptr) (unsafe.Pointer, uintptr) {
 			p = start
 			return
 		}
-		if GOARCH == "wasm32" && iscgo {
+		if GOOS == "linux" && GOARCH == "wasm32" && iscgo {
 			// A libc-owned region is not necessarily contiguous with bloc.
 			// Overallocate, retain the aligned middle, and return both edges
 			// to Go's own free list rather than pretending to extend a break.

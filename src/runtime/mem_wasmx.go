@@ -25,17 +25,17 @@ func cgoWasmAlloc(n uintptr) unsafe.Pointer {
 }
 
 func sbrk(n uintptr) unsafe.Pointer {
+	bl := bloc
 	if n > ^uintptr(0)-(physPageSize-1) {
 		return nil
 	}
 	n = memRound(n)
-	if iscgo {
+	if GOOS == "linux" && iscgo {
 		// libc owns the process break in a cgo program. The sbrk allocator
 		// remains Go's suballocator, but each new backing region comes from
 		// musl instead of directly executing memory.grow.
 		return cgoWasmAlloc(n)
 	}
-	bl := bloc
 	if n > ^uintptr(0)-bl {
 		return nil
 	}

@@ -913,7 +913,9 @@ func writeGlobalSec(ctxt *ld.Link, ldr *loader.Loader) {
 		I64, // 5: RET2
 		I64, // 6: RET3
 		I32, // 7: PAUSE
-		I32, // 8: LLVM TLS base (wasmTLSBaseGlobal)
+	}
+	if buildcfg.GOOS == "linux" {
+		globalRegs = append(globalRegs, I32) // 8: LLVM TLS base (wasmTLSBaseGlobal)
 	}
 
 	writeUleb128(ctxt.Out, uint64(len(globalRegs))) // number of globals
