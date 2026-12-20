@@ -24,11 +24,13 @@ TEXT runtime·wasmDiv(SB), NOSPLIT, $0-0
 	I64DivS
 	Return
 
+#ifndef GOOS_linux
 TEXT runtime·exitThread(SB), NOSPLIT, $0-0
 	UNDEF
 
 TEXT runtime·osyield(SB), NOSPLIT, $0-0
 	UNDEF
+#endif
 
 TEXT runtime·currentMemory(SB), NOSPLIT, $0
 	Get SP
