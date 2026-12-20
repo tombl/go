@@ -179,6 +179,15 @@ linux_386)
 	mksysnum="./mksysnum_linux.pl /usr/include/asm/unistd_32.h"
 	mktypes="GOARCH=$GOARCH go tool cgo -godefs"
 	;;
+linux_wasm32)
+	# Set CC to a clang targeting wasm32-unknown-linux-musl with the
+	# distribution's sysroot, and GORUN to a command that runs a static
+	# linux/wasm32 program to print the error and signal tables.
+	unistd_h=$($CC -print-sysroot 2>/dev/null)/include/bits/syscall.h
+	mksysnum="./mksysnum_linux.pl $unistd_h"
+	mktypes="GOARCH=$GOARCH go tool cgo -godefs"
+	mksyscall="./mksyscall_linux_wasm32.sh"
+	;;
 linux_amd64)
 	unistd_h=$(ls -1 /usr/include/asm/unistd_64.h /usr/include/x86_64-linux-gnu/asm/unistd_64.h 2>/dev/null | head -1)
 	if [ "$unistd_h" = "" ]; then
