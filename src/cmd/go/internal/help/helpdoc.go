@@ -601,6 +601,13 @@ General-purpose environment variables:
 		GONOSUMDB may be used to achieve that.
 	GOMODCACHE
 		The directory where the go command will store downloaded modules.
+	GOMODPORTS
+		An absolute path to a directory of source trees that a distribution
+		prepared for exact module versions, indexed by ports.txt.
+		After a listed module version is downloaded and verified as usual,
+		build, install, list, run, test and vet load its packages from the
+		prepared tree, which must have the same go.mod. Main modules,
+		directory replacements and vendored builds are not affected.
 	GOOS
 		The operating system for which to compile code.
 		Examples are linux, darwin, windows, netbsd.

@@ -125,6 +125,7 @@ func MkEnv() []cfg.EnvVar {
 		{Name: "GOTOOLDIR", Value: build.ToolDir},
 		{Name: "GOVCS", Value: cfg.GOVCS},
 		{Name: "GOVERSION", Value: runtime.Version()},
+		{Name: "GOMODPORTS", Value: cfg.Getenv("GOMODPORTS")},
 	}
 
 	for i := range env {
@@ -133,7 +134,7 @@ func MkEnv() []cfg.EnvVar {
 			if env[i].Value != "on" && env[i].Value != "" {
 				env[i].Changed = true
 			}
-		case "GOEXPERIMENT", "GOFLAGS", "GOINSECURE", "GOPACKAGESDRIVER", "GOPRIVATE", "GOTMPDIR", "GOVCS":
+		case "GOEXPERIMENT", "GOFLAGS", "GOINSECURE", "GOPACKAGESDRIVER", "GOPRIVATE", "GOTMPDIR", "GOVCS", "GOMODPORTS":
 			if env[i].Value != "" {
 				env[i].Changed = true
 			}
@@ -683,9 +684,9 @@ func checkEnvWrite(key, val string) error {
 		if !filepath.IsAbs(val) && val != "" {
 			return fmt.Errorf("GOPATH entry is relative; must be absolute path: %q", val)
 		}
-	case "GOMODCACHE":
+	case "GOMODCACHE", "GOMODPORTS":
 		if !filepath.IsAbs(val) && val != "" {
-			return fmt.Errorf("GOMODCACHE entry is relative; must be absolute path: %q", val)
+			return fmt.Errorf("%s entry is relative; must be absolute path: %q", key, val)
 		}
 	case "CC", "CXX":
 		if val == "" {
