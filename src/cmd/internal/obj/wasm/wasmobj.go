@@ -1590,6 +1590,7 @@ var notUsePC_B = map[string]bool{
 	"wasm_export_getsp":       true,
 	"runtime.wasmMstart":      true,
 	"runtime.wasmSigtramp":    true,
+	"syscall.wasmExecChild":   true,
 	"wasm_pc_f_loop":          true,
 	"wasm_pc_f_loop_export":   true,
 	"wasm_export_call":        true,
@@ -1654,7 +1655,8 @@ func assemble(ctxt *obj.Link, s *obj.LSym, newprog obj.ProgAlloc) {
 		"_rt0_wasm32_linux", "_rt0_wasm32_wasip1", "_rt0_wasm32_wasip1_lib",
 		"wasm_export_run", "wasm_export_resume", "wasm_export_getsp",
 		"runtime.wasmDiv", "runtime.wasmTruncS", "runtime.wasmTruncU", "memeqbody",
-		"wasm_unwind_stop":
+		"wasm_unwind_stop",
+		"syscall.wasmExecChild":
 		varDecls = []*varDecl{}
 		useAssemblyRegMap()
 	case "wasm_scheduler_loop":

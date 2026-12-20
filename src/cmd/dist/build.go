@@ -1347,7 +1347,6 @@ var broken = map[string]bool{
 	"aix/ppc64":       true, // Broken: go.dev/issue/83648.
 	"freebsd/riscv64": true, // Broken: go.dev/issue/76475.
 	"linux/sparc64":   true, // An incomplete port. See CL 132155.
-	"linux/wasm32":    true, // An incomplete port: syscall and os are not ported yet.
 }
 
 // List of platforms which are first class ports. See go.dev/issue/38874.
