@@ -8,12 +8,24 @@ package runtime
 
 import "unsafe"
 
+// cgoSbrk is set by runtime/cgo on linux/wasm32. It allocates n bytes with
+// the given alignment from libc.
+//
+//go:linknamestd cgoSbrk
+var cgoSbrk func(n, align uintptr) unsafe.Pointer
+
 func sbrk(n uintptr) unsafe.Pointer {
 	bl := bloc
 	if n > ^uintptr(0)-(physPageSize-1) {
 		return nil
 	}
 	n = memRound(n)
+	if GOOS == "linux" && iscgo {
+		// libc owns the process break in a cgo program. The sbrk allocator
+		// remains Go's suballocator, but each new backing region comes from
+		// musl instead of directly executing memory.grow.
+		return cgoSbrk(n, physPageSize)
+	}
 	if n > ^uintptr(0)-bl {
 		return nil
 	}

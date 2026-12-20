@@ -387,6 +387,9 @@ func adddynlib(ctxt *Link, lib string) {
 	if seenlib[lib] || ctxt.LinkMode == LinkExternal {
 		return
 	}
+	if ctxt.HeadType == objabi.Hlinux && buildcfg.GOARCH == "wasm32" {
+		return // linux/wasm32 cgo has no dynamic-loader contract
+	}
 	seenlib[lib] = true
 
 	if ctxt.IsELF {
@@ -404,6 +407,9 @@ func adddynlib(ctxt *Link, lib string) {
 func Adddynsym(ldr *loader.Loader, target *Target, syms *ArchSyms, s loader.Sym) {
 	if ldr.SymDynid(s) >= 0 || target.LinkMode == LinkExternal {
 		return
+	}
+	if target.HeadType == objabi.Hlinux && buildcfg.GOARCH == "wasm32" {
+		return // cgo exports are statically resolved in the final module
 	}
 
 	if target.IsELF {

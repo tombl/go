@@ -182,6 +182,7 @@ func (p *Package) writeDefs() {
 			continue
 		}
 
+		wasmFPVar := goarch == "wasm32" && n.Kind == "fpvar"
 		if !cVars[n.C] {
 			if *gccgo {
 				fmt.Fprintf(fc, "extern byte *%s;\n", n.C)
@@ -192,15 +193,20 @@ func (p *Package) writeDefs() {
 				// Treat function variables differently
 				// to avoid type conflict errors from LTO
 				// (Link Time Optimization).
-				if n.Kind == "fpvar" {
+				importName, importType := n.C, "byte"
+				if wasmFPVar {
+					// Go takes the address of the cell holding the C
+					// function pointer that writeOutput emits.
+					importName, importType = wasmFPCell(n.C), "uintptr"
+				} else if n.Kind == "fpvar" {
 					fmt.Fprintf(fm, "extern void %s();\n", n.C)
 				} else {
 					fmt.Fprintf(fm, "extern char %s[];\n", n.C)
 					fmt.Fprintf(fm, "void *_cgohack_%s = %s;\n\n", n.C, n.C)
 				}
-				fmt.Fprintf(fgo2, "//go:linkname __cgo_%s %s\n", n.C, n.C)
-				fmt.Fprintf(fgo2, "//go:cgo_import_static %s\n", n.C)
-				fmt.Fprintf(fgo2, "var __cgo_%s byte\n", n.C)
+				fmt.Fprintf(fgo2, "//go:linkname __cgo_%s %s\n", n.C, importName)
+				fmt.Fprintf(fgo2, "//go:cgo_import_static %s\n", importName)
+				fmt.Fprintf(fgo2, "var __cgo_%s %s\n", n.C, importType)
 			}
 			cVars[n.C] = true
 		}
@@ -221,7 +227,9 @@ func (p *Package) writeDefs() {
 
 		fmt.Fprintf(fgo2, "var %s ", n.Mangle)
 		conf.Fprint(fgo2, fset, node)
-		if !*gccgo {
+		if wasmFPVar {
+			fmt.Fprintf(fgo2, " = unsafe.Pointer(__cgo_%s)", n.C)
+		} else if !*gccgo {
 			fmt.Fprintf(fgo2, " = (")
 			conf.Fprint(fgo2, fset, node)
 			fmt.Fprintf(fgo2, ")(unsafe.Pointer(&__cgo_%s))", n.C)
@@ -258,7 +266,7 @@ func (p *Package) writeDefs() {
 
 	if callsMalloc && !*gccgo {
 		fmt.Fprint(fgo2, strings.ReplaceAll(cMallocDefGo, "PREFIX", cPrefix))
-		fmt.Fprint(fgcc, strings.ReplaceAll(strings.Replace(cMallocDefC, "PREFIX", cPrefix, -1), "PACKED", p.packedAttribute()))
+		fmt.Fprint(fgcc, p.cMallocDefC())
 	}
 
 	if err := fgcc.Close(); err != nil {
@@ -737,6 +745,14 @@ func (p *Package) writeOutput(f *File, srcfile string) {
 
 	for _, key := range nameKeys(f.Name) {
 		n := f.Name[key]
+		if goarch == "wasm32" && n.Kind == "fpvar" && !p.Written["fpvar:"+n.C] {
+			// The address of a WebAssembly function is its logical PC,
+			// but a C function pointer is a table index. Store the C
+			// function pointer in a cell so that the C compiler emits
+			// the table index relocation.
+			p.Written["fpvar:"+n.C] = true
+			fmt.Fprintf(fgcc, "__typeof__(&%s) %s = &%s;\n", n.C, wasmFPCell(n.C), n.C)
+		}
 		if n.FuncType != nil {
 			p.writeOutputFunc(fgcc, n)
 		}
@@ -744,6 +760,13 @@ func (p *Package) writeOutput(f *File, srcfile string) {
 
 	fgo1.Close()
 	fgcc.Close()
+}
+
+// wasmFPCell returns the name of the cell holding the C function pointer to
+// name on wasm32. Each package that takes the address of a C function
+// defines its own cell.
+func wasmFPCell(name string) string {
+	return "_cgo" + cPrefix + "_fp_" + name
 }
 
 // fixGo converts the internal Name.Go field into the name we should show
@@ -784,7 +807,7 @@ func (p *Package) writeOutputFunc(fgcc *os.File, n *Name) {
 	// Gcc wrapper unpacks the C argument struct
 	// and calls the actual C function.
 	fmt.Fprintf(fgcc, "CGO_NO_SANITIZE_THREAD\n")
-	if n.AddError {
+	if n.AddError || goarch == "wasm32" {
 		fmt.Fprintf(fgcc, "int\n")
 	} else {
 		fmt.Fprintf(fgcc, "void\n")
@@ -852,6 +875,10 @@ func (p *Package) writeOutputFunc(fgcc *os.File, n *Name) {
 	}
 	if n.AddError {
 		fmt.Fprintf(fgcc, "\treturn _cgo_errno;\n")
+	} else if goarch == "wasm32" {
+		// runtime.asmcgocall calls every wrapper as int(void*), and
+		// WebAssembly checks the signature of an indirect call.
+		fmt.Fprintf(fgcc, "\treturn 0;\n")
 	}
 	fmt.Fprintf(fgcc, "}\n")
 	fmt.Fprintf(fgcc, "\n")
@@ -1537,8 +1564,12 @@ func (p *Package) doCgoType(e ast.Expr, m map[ast.Expr]bool) *Type {
 				rr.Align = p.IntSize
 				r = rr
 			}
-			if r.Align > p.PtrSize {
-				r.Align = p.PtrSize
+			maxAlign := p.PtrSize
+			if goarch == "wasm32" {
+				maxAlign = 8 // see Package.Translate
+			}
+			if r.Align > maxAlign {
+				r.Align = maxAlign
 			}
 			return r
 		}
@@ -1921,7 +1952,7 @@ func _cgo_cmalloc(p0 uint64) (r1 unsafe.Pointer) {
 // allocation of 0 bytes.
 const cMallocDefC = `
 CGO_NO_SANITIZE_THREAD
-void _cgoPREFIX_Cfunc__Cmalloc(void *v) {
+CGOWRAPPERRET _cgoPREFIX_Cfunc__Cmalloc(void *v) {
 	struct {
 		unsigned long long p0;
 		void *r1;
@@ -1934,8 +1965,22 @@ void _cgoPREFIX_Cfunc__Cmalloc(void *v) {
 	}
 	a->r1 = ret;
 	_cgo_tsan_release();
-}
+CGOWRAPPERRETURN}
 `
+
+func (p *Package) cMallocDefC() string {
+	ret, retStmt := "void", ""
+	if goarch == "wasm32" {
+		// See writeOutputFunc.
+		ret, retStmt = "int", "\treturn 0;\n"
+	}
+	return strings.NewReplacer(
+		"PREFIX", cPrefix,
+		"PACKED", p.packedAttribute(),
+		"CGOWRAPPERRETURN", retStmt,
+		"CGOWRAPPERRET", ret,
+	).Replace(cMallocDefC)
+}
 
 func (p *Package) cPrologGccgo() string {
 	r := strings.NewReplacer(

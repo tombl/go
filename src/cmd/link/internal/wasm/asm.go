@@ -12,12 +12,15 @@ import (
 	"cmd/internal/sys"
 	"cmd/link/internal/ld"
 	"cmd/link/internal/loader"
+	"cmd/link/internal/loadwasm"
 	"cmd/link/internal/sym"
+	"encoding/binary"
 	"fmt"
 	"internal/abi"
 	"internal/buildcfg"
 	"io"
 	"regexp"
+	"sort"
 )
 
 const (
@@ -69,6 +72,10 @@ type wasm32State struct {
 	unreachableMethod loader.Sym
 }
 
+// wasmTLSBaseGlobal is the index of the LLVM __tls_base global; see
+// writeGlobalSec.
+const wasmTLSBaseGlobal = 8
+
 func (st *wasm32State) gentext(ctxt *ld.Link, ldr *loader.Loader) {
 	if ctxt.Arch.PtrSize != 4 {
 		return
@@ -108,7 +115,7 @@ func (st *wasm32State) gentext(ctxt *ld.Link, ldr *loader.Loader) {
 }
 
 func (st *wasm32State) archreloc(target *ld.Target, ldr *loader.Loader, _ *ld.ArchSyms, r loader.Reloc, s loader.Sym, val int64) (int64, int, bool) {
-	if r.Type() != objabi.R_WASMFCALL {
+	if r.Type() != objabi.R_WASMFCALL && r.Type() != objabi.R_WASM_TABLE_INDEX_I32 {
 		return val, 0, false
 	}
 	if target.Arch.PtrSize != 4 {
@@ -123,6 +130,9 @@ func (st *wasm32State) archreloc(target *ld.Target, ldr *loader.Loader, _ *ld.Ar
 	if !ok {
 		ldr.Errorf(s, "R_WASMFCALL target is not a defined WebAssembly function: %s", ldr.SymName(rs))
 		return val, 0, true
+	}
+	if r.Type() == objabi.R_WASM_TABLE_INDEX_I32 {
+		return int64(handle) + r.Add(), 0, true // a C function pointer
 	}
 	return int64(handle), 0, true
 }
@@ -196,6 +206,11 @@ var wasmFuncTypes = map[string]*wasmFuncType{
 	"wasm_export_call":        {Params: []byte{I64}},                                      // pc
 	"wasm_host_loop":          {Params: []byte{}},                                         //
 	"wasm_goentry":            {Params: []byte{}},                                         //
+	"_cgo_topofstack":         {Results: []byte{I32}},                                     // native C ABI
+	"crosscall2":              {Params: []byte{I32, I32, I32, I32}},                       // fn, frame, size, ctxt
+	"__main_argc_argv_envp":   {Params: []byte{I32, I32, I32}, Results: []byte{I32}},      // musl main adapter
+	"__wasm_call_ctors":       {},                                                         // synthesized native constructor dispatcher
+	"__wasm_init_tls":         {Params: []byte{I32}},                                      // synthesized native TLS initializer: block
 }
 
 // pcBase is the base value for PCs on GOARCH=wasm.
@@ -336,8 +351,20 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
 	if buildcfg.GOWASM.StackSwitch {
 		initStackSwitchingTypes(&types)
 	}
-	if buildcfg.GOOS == "linux" && buildcfg.GOWASM.StackSwitch {
-		ld.Exitf("GOWASM=stackswitch is not supported on linux")
+	if buildcfg.GOOS == "linux" {
+		if buildcfg.GOWASM.StackSwitch {
+			ld.Exitf("GOWASM=stackswitch is not supported on linux")
+		}
+		types = append(types,
+			// Native one-argument callbacks such as pthread key destructors
+			// retain void(void*).
+			// Cgo call wrappers use type 0's int32(void*) signature so cgocall can
+			// return errno without violating WebAssembly's strict type checks.
+			&wasmFuncType{Params: []byte{I32}},
+			// x_cgo_init has the fixed native signature
+			// void(void*, void (*)(void*), void**, void**).
+			&wasmFuncType{Params: []byte{I32, I32, I32, I32}},
+		)
 	}
 
 	// collect host imports (functions that get imported from the WebAssembly host, usually JavaScript)
@@ -366,6 +393,23 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
 					panic(fmt.Sprintf("missing wasm symbol for %s", ldr.SymName(r.Sym())))
 				}
 			}
+			if r.Type() == objabi.R_WASM_CALL {
+				rs := r.Sym()
+				if _, exists := hostImportMap[rs]; exists {
+					continue
+				}
+				if wi, ok := ldr.WasmHostImport(rs); ok {
+					hostImportMap[rs] = int64(len(hostImports))
+					hostImports = append(hostImports, &wasmFunc{
+						Module: wi.Module,
+						Name:   wi.Name,
+						Type: lookupType(&wasmFuncType{
+							Params:  fieldsToTypes(wi.Params),
+							Results: fieldsToTypes(wi.Results),
+						}, &types),
+					})
+				}
+			}
 		}
 	}
 
@@ -387,6 +431,7 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
 		}
 		return 0, false
 	}
+	ctorFn, tlsInitFn := -1, -1
 	for i, fn := range ctxt.Textp {
 		wfn := new(bytes.Buffer)
 		if ldr.SymName(fn) == "go:buildid" {
@@ -440,11 +485,60 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
 						continue
 					}
 					writeSleb128(wfn, int64(len(hostImports))+int64(idx))
+				case objabi.R_WASM_CALL:
+					if importIndex, ok := hostImportMap[rs]; ok {
+						writeSleb128(wfn, importIndex)
+					} else if idx, ok := funcIndexes[ldr.SymValue(rs)]; !ok || !ldr.SymType(rs).IsText() {
+						ldr.Errorf(fn, "unresolved WebAssembly C function %s", ldr.SymName(rs))
+						writeSleb128(wfn, 0)
+					} else {
+						writeSleb128(wfn, int64(len(hostImports))+int64(idx))
+					}
+				case objabi.R_WASM_ADDR_LEB:
+					if ldr.SymType(rs) == sym.Sxxx || ldr.SymType(rs) == sym.SHOSTOBJ {
+						ldr.Errorf(fn, "unresolved WebAssembly C data symbol %s", ldr.SymName(rs))
+						writeSleb128(wfn, 0)
+					} else {
+						writeSleb128(wfn, ldr.SymValue(rs)+r.Add())
+					}
 				case objabi.R_WASMIMPORT:
 					writeSleb128(wfn, hostImportMap[rs])
+				case objabi.R_WASM_GLOBAL_INDEX, objabi.R_WASM_TABLE_NUMBER:
+					writeUleb128(wfn, uint64(r.Add()))
+				case objabi.R_WASM_CONST:
+					writeSleb128(wfn, r.Add())
+				case objabi.R_WASM_TABLE_INDEX:
+					// A C function pointer is a table slot, which on
+					// wasm32 is also the function's handle.
+					if handle, ok := funcHandle(rs); !ok || !ldr.SymType(rs).IsText() {
+						ldr.Errorf(fn, "unresolved WebAssembly C table function %s", ldr.SymName(rs))
+						writeSleb128(wfn, 0)
+					} else {
+						writeSleb128(wfn, int64(handle)+r.Add())
+					}
+				case objabi.R_WASM_TYPE_INDEX:
+					var o obj.WasmFuncType
+					o.Read(ldr.WasmTypeData(rs))
+					t := &wasmFuncType{Params: fieldsToTypes(o.Params), Results: fieldsToTypes(o.Results)}
+					writeUleb128(wfn, uint64(lookupType(t, &types)))
+				case objabi.R_WASM_ADDR_I32:
+					var b [4]byte
+					if ldr.SymType(rs) == sym.Sxxx || ldr.SymType(rs) == sym.SHOSTOBJ {
+						ldr.Errorf(fn, "unresolved WebAssembly C data symbol %s", ldr.SymName(rs))
+					} else {
+						binary.LittleEndian.PutUint32(b[:], uint32(ldr.SymValue(rs)+r.Add()))
+					}
+					wfn.Write(b[:])
 				default:
 					ldr.Errorf(fn, "bad reloc type %d (%s)", r.Type(), sym.RelocName(ctxt.Arch, r.Type()))
 					continue
+				}
+				switch r.Type() {
+				case objabi.R_WASM_GLOBAL_INDEX, objabi.R_WASM_TYPE_INDEX,
+					objabi.R_WASM_TABLE_INDEX, objabi.R_WASM_TABLE_NUMBER,
+					objabi.R_WASM_CONST, objabi.R_WASM_ADDR_I32,
+					objabi.R_WASM_CALL, objabi.R_WASM_ADDR_LEB:
+					off += int32(r.Siz())
 				}
 			}
 			wfn.Write(P[off:])
@@ -455,8 +549,12 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
 			typ = lookupType(sig, &types)
 		}
 		if s := ldr.WasmTypeSym(fn); s != 0 {
+			if len(ldr.WasmTypeData(s)) < 8 {
+				ldr.Errorf(fn, "missing WebAssembly function type data in %s", ldr.SymName(s))
+				continue
+			}
 			var o obj.WasmFuncType
-			o.Read(ldr.Data(s))
+			o.Read(ldr.WasmTypeData(s))
 			t := &wasmFuncType{
 				Params:  fieldsToTypes(o.Params),
 				Results: fieldsToTypes(o.Results),
@@ -466,25 +564,50 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
 
 		name := nameRegexp.ReplaceAllString(ldr.SymName(fn), "_")
 		fns[i] = &wasmFunc{Name: name, Type: typ, Code: wfn.Bytes()}
+		switch ldr.SymName(fn) {
+		case "__wasm_call_ctors":
+			ctorFn = i
+		case "__wasm_init_tls":
+			tlsInitFn = i
+		}
 	}
 
 	var dataSegments []*dataSegment
 	linuxStartIndex := -1
 	if buildcfg.GOOS == "linux" {
-		// Linear memory is imported and shared between threads, so data
-		// segments are passive and copied in once by the main instance.
 		dataSegments = collectDataSegments()
+		normalDataSegments := len(dataSegments)
+		mainTLS := int32(-1)
+		if tlsData, _ := ldr.WasmTLS(); tlsData != nil {
+			if image := ldr.Lookup(loadwasm.WasmTLSImage, 0); image != 0 && ldr.AttrReachable(image) {
+				// The initial thread uses the image in ordinary data, and new
+				// threads copy its relocated contents.
+				mainTLS = int32(ldr.SymValue(image))
+				tlsData = relocatedData(ldr.SymValue(image), len(tlsData))
+			}
+			tlsSegment := len(dataSegments)
+			dataSegments = append(dataSegments, &dataSegment{data: tlsData})
+			if tlsInitFn >= 0 {
+				fns[tlsInitFn].Code = wasmTLSInitCode(tlsSegment, len(tlsData))
+			}
+		}
+		if ctorFn >= 0 {
+			fns[ctorFn].Code = wasmCtorCode(ldr, len(hostImports), funcIndexes)
+		}
 		nullType := lookupType(&wasmFuncType{}, &types)
 		initIndex := len(hostImports) + len(fns)
 		fns = append(fns, &wasmFunc{
 			Name: "wasm_linux_init_memory",
 			Type: nullType,
-			Code: linuxMemoryInitCode(dataSegments),
+			Code: linuxMemoryInitCode(dataSegments[:normalDataSegments], mainTLS),
 		})
 
-		entry := ldr.Lookup("_rt0_wasm32_linux", 0)
+		entry := ldr.Lookup("_start", 0)
+		if entry == 0 || !ldr.SymType(entry).IsText() {
+			entry = ldr.Lookup("_rt0_wasm32_linux", 0)
+		}
 		if entry == 0 {
-			ld.Errorf("_rt0_wasm32_linux is not defined")
+			ld.Errorf("neither native _start nor _rt0_wasm32_linux is defined")
 		}
 		entryIdx, ok := funcIndexes[ldr.SymValue(entry)]
 		if !ok {
@@ -519,7 +642,7 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
 		writeMemorySec(ctxt, ldr)
 	}
 	writeTagSec(ctxt)
-	writeGlobalSec(ctxt)
+	writeGlobalSec(ctxt, ldr)
 	writeExportSec(ctxt, ldr, len(hostImports), funcIndexes, linuxStartIndex)
 	writeElementSec(ctxt, uint64(len(hostImports)), tableOffset, uint64(len(fns)))
 	if buildcfg.GOOS == "linux" {
@@ -774,7 +897,7 @@ func writeTags(w io.ByteWriter) {
 }
 
 // writeGlobalSec writes the section that declares global variables.
-func writeGlobalSec(ctxt *ld.Link) {
+func writeGlobalSec(ctxt *ld.Link, ldr *loader.Loader) {
 	sizeOffset := writeSecHeader(ctxt, sectionGlobal)
 
 	globalRegs := []byte{
@@ -787,15 +910,30 @@ func writeGlobalSec(ctxt *ld.Link) {
 		I64, // 6: RET3
 		I32, // 7: PAUSE
 	}
+	if buildcfg.GOOS == "linux" {
+		globalRegs = append(globalRegs, I32) // 8: LLVM TLS base (wasmTLSBaseGlobal)
+	}
 
 	writeUleb128(ctxt.Out, uint64(len(globalRegs))) // number of globals
 
-	for _, typ := range globalRegs {
+	for i, typ := range globalRegs {
 		ctxt.Out.WriteByte(typ)
 		ctxt.Out.WriteByte(0x01) // var
 		switch typ {
 		case I32:
-			writeI32Const(ctxt.Out, 0)
+			initial := int32(0)
+			if i == 0 && buildcfg.GOOS == "linux" {
+				// musl's crt1 uses __stack_pointer before it reaches Go's
+				// startup adapter. Give it the same statically reserved stack
+				// that the pure-Go entry point installs explicitly.
+				stack := ldr.Lookup("runtime.wasmStack", 0)
+				if stack == 0 {
+					ld.Errorf("runtime.wasmStack is not defined")
+				} else {
+					initial = int32(ldr.SymValue(stack) + ldr.SymSize(stack) - 16)
+				}
+			}
+			writeI32Const(ctxt.Out, initial)
 		case I64:
 			writeI64Const(ctxt.Out, 0)
 		}
@@ -973,10 +1111,27 @@ func collectDataSegments() []*dataSegment {
 	return segments
 }
 
-// linuxMemoryInitCode initializes linear memory from segments.
-func linuxMemoryInitCode(segments []*dataSegment) []byte {
+// relocatedData returns the final contents of size bytes of data at addr.
+func relocatedData(addr int64, size int) []byte {
+	for _, ds := range dataSects {
+		start := int64(ds.sect.Vaddr)
+		if addr >= start && addr+int64(size) <= start+int64(len(ds.data)) {
+			return append([]byte(nil), ds.data[addr-start:addr-start+int64(size)]...)
+		}
+	}
+	panic(fmt.Sprintf("wasm: no data section holds %#x+%d", addr, size))
+}
+
+// linuxMemoryInitCode initializes linear memory from segments and, if
+// mainTLS is non-negative, points the initial thread's __tls_base at it.
+func linuxMemoryInitCode(segments []*dataSegment, mainTLS int32) []byte {
 	w := new(bytes.Buffer)
 	writeUleb128(w, 0) // local declarations
+	if mainTLS >= 0 {
+		writeI32Const(w, mainTLS)
+		w.WriteByte(0x24) // global.set __tls_base
+		writeUleb128(w, wasmTLSBaseGlobal)
+	}
 	for i, seg := range segments {
 		writeI32Const(w, seg.offset)
 		writeI32Const(w, 0)
@@ -988,6 +1143,44 @@ func linuxMemoryInitCode(segments []*dataSegment) []byte {
 		w.WriteByte(0xfc)
 		writeUleb128(w, 9) // data.drop
 		writeUleb128(w, uint64(i))
+	}
+	w.WriteByte(0x0b) // end
+	return w.Bytes()
+}
+
+// wasmTLSInitCode returns the body of __wasm_init_tls(block), which, as with
+// wasm-ld, points __tls_base at block and copies the TLS image there.
+func wasmTLSInitCode(segment, size int) []byte {
+	w := new(bytes.Buffer)
+	writeUleb128(w, 0) // local declarations
+	w.WriteByte(0x20)  // local.get block
+	writeUleb128(w, 0)
+	w.WriteByte(0x24) // global.set __tls_base
+	writeUleb128(w, wasmTLSBaseGlobal)
+	w.WriteByte(0x20) // local.get destination
+	writeUleb128(w, 0)
+	writeI32Const(w, 0)
+	writeI32Const(w, int32(size))
+	w.WriteByte(0xfc)
+	writeUleb128(w, 8) // memory.init
+	writeUleb128(w, uint64(segment))
+	writeUleb128(w, 0) // memory index
+	w.WriteByte(0x0b)  // end; do not drop, every pthread instance needs it
+	return w.Bytes()
+}
+
+func wasmCtorCode(ldr *loader.Loader, numImports int, funcIndexes map[int64]uint32) []byte {
+	inits := append([]loader.WasmInitFunc(nil), ldr.WasmInitFuncs()...)
+	sort.SliceStable(inits, func(i, j int) bool { return inits[i].Priority < inits[j].Priority })
+	w := new(bytes.Buffer)
+	writeUleb128(w, 0) // local declarations
+	for _, init := range inits {
+		idx, ok := funcIndexes[ldr.SymValue(init.Sym)]
+		if !ok {
+			panic(fmt.Sprintf("WebAssembly constructor %s was not assigned a function index (value %#x)", ldr.SymName(init.Sym), ldr.SymValue(init.Sym)))
+		}
+		w.WriteByte(0x10) // call
+		writeUleb128(w, uint64(numImports)+uint64(idx))
 	}
 	w.WriteByte(0x0b) // end
 	return w.Bytes()

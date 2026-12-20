@@ -33,6 +33,7 @@ import (
 	"unicode/utf8"
 
 	"cmd/internal/quoted"
+	"cmd/internal/wasmobj"
 )
 
 var debugDefine = flag.Bool("debug-define", false, "print relevant #defines")
@@ -266,6 +267,11 @@ func (f *File) loadDebug(p *Package) {
 func (p *Package) Translate(f *File) {
 	var conv typeConv
 	conv.Init(p.PtrSize, p.IntSize)
+	if goarch == "wasm32" {
+		// Go aligns 8-byte scalars to the 8-byte register size,
+		// not to the pointer size.
+		conv.maxAlign = 8
+	}
 	for _, d := range f.debugs {
 		p.recordTypes(f, d, &conv)
 	}
@@ -1964,6 +1970,65 @@ func (p *Package) gccDebug(stdin []byte, nnames int) (d *dwarf.Data, ints []int6
 		}
 	}
 
+	if f, err := wasmobj.Open(ofile); err == nil {
+		d, err := f.DWARF()
+		if err != nil {
+			fatalf("cannot load DWARF output from %s: %v", ofile, err)
+		}
+		o, err := f.Object()
+		if err != nil {
+			fatalf("cannot load WebAssembly linking data from %s: %v", ofile, err)
+		}
+		for _, s := range o.Symbols {
+			if s.Kind != wasmobj.SymbolData || s.Flags&wasmobj.SymUndefined != 0 {
+				continue
+			}
+			if int(s.Segment) >= len(o.Segments) {
+				fatalf("invalid WebAssembly data segment %d for symbol %s", s.Segment, s.Name)
+			}
+			seg := o.Segments[s.Segment].Data
+			if s.Offset > uint64(len(seg)) || s.Size > uint64(len(seg))-s.Offset {
+				fatalf("WebAssembly data symbol %s extends past segment %d", s.Name, s.Segment)
+			}
+			data := seg[s.Offset : s.Offset+s.Size]
+			switch {
+			case isDebugInts(s.Name):
+				if len(data)%8 != 0 {
+					fatalf("invalid WebAssembly cgo integer data size %d", len(data))
+				}
+				ints = make([]int64, len(data)/8)
+				for i := range ints {
+					ints[i] = int64(binary.LittleEndian.Uint64(data[i*8:]))
+				}
+			case isDebugFloats(s.Name):
+				if len(data)%8 != 0 {
+					fatalf("invalid WebAssembly cgo float data size %d", len(data))
+				}
+				floats = make([]float64, len(data)/8)
+				for i := range floats {
+					floats[i] = math.Float64frombits(binary.LittleEndian.Uint64(data[i*8:]))
+				}
+			default:
+				if n := indexOfDebugStr(s.Name); n != -1 {
+					strdata[n] = string(data)
+					continue
+				}
+				if n := indexOfDebugStrlen(s.Name); n != -1 {
+					if len(data) < 8 {
+						fatalf("invalid WebAssembly cgo string length data size %d", len(data))
+					}
+					strlen := binary.LittleEndian.Uint64(data)
+					if strlen > (1<<(uint(p.IntSize*8)-1) - 1) {
+						fatalf("string literal too big")
+					}
+					strlens[n] = int(strlen)
+				}
+			}
+		}
+		buildStrings()
+		return d, ints, floats, strs
+	}
+
 	if f, err := macho.Open(ofile); err == nil {
 		defer f.Close()
 		d, err := f.DWARF()
@@ -2390,8 +2455,9 @@ type typeConv struct {
 	goVoid                                 ast.Expr // _Ctype_void, denotes C's void
 	goVoidPtr                              ast.Expr // unsafe.Pointer or *byte
 
-	ptrSize int64
-	intSize int64
+	ptrSize  int64
+	intSize  int64
+	maxAlign int64 // largest alignment of a Go scalar
 }
 
 var tagGen int
@@ -2409,6 +2475,7 @@ var anonymousStructTag = make(map[*dwarf.StructType]string)
 func (c *typeConv) Init(ptrSize, intSize int64) {
 	c.ptrSize = ptrSize
 	c.intSize = intSize
+	c.maxAlign = ptrSize
 	c.m = make(map[string]*Type)
 	c.ptrs = make(map[string][]*Type)
 	c.getTypeIDs = make(map[string]bool)
@@ -2624,8 +2691,8 @@ func (c *typeConv) loadType(dtype dwarf.Type, pos token.Pos, parent string) *Typ
 		t.Align = 1
 
 	case *dwarf.EnumType:
-		if t.Align = t.Size; t.Align >= c.ptrSize {
-			t.Align = c.ptrSize
+		if t.Align = t.Size; t.Align >= c.maxAlign {
+			t.Align = c.maxAlign
 		}
 		t.C.Set("enum " + dt.EnumName)
 		signed := 0
@@ -2673,8 +2740,8 @@ func (c *typeConv) loadType(dtype dwarf.Type, pos token.Pos, parent string) *Typ
 		case 8:
 			t.Go = c.float64
 		}
-		if t.Align = t.Size; t.Align >= c.ptrSize {
-			t.Align = c.ptrSize
+		if t.Align = t.Size; t.Align >= c.maxAlign {
+			t.Align = c.maxAlign
 		}
 
 	case *dwarf.ComplexType:
@@ -2688,8 +2755,8 @@ func (c *typeConv) loadType(dtype dwarf.Type, pos token.Pos, parent string) *Typ
 			t.Go = c.complex128
 			t.C.Set(cname("complexdouble"))
 		}
-		if t.Align = t.Size / 2; t.Align >= c.ptrSize {
-			t.Align = c.ptrSize
+		if t.Align = t.Size / 2; t.Align >= c.maxAlign {
+			t.Align = c.maxAlign
 		}
 
 	case *dwarf.FuncType:
@@ -2703,8 +2770,8 @@ func (c *typeConv) loadType(dtype dwarf.Type, pos token.Pos, parent string) *Typ
 			fatalf("%s: unexpected: %d-bit int type - %s", lineno(pos), dt.BitSize, dtype)
 		}
 
-		if t.Align = t.Size; t.Align >= c.ptrSize {
-			t.Align = c.ptrSize
+		if t.Align = t.Size; t.Align >= c.maxAlign {
+			t.Align = c.maxAlign
 		}
 
 		switch t.Size {
@@ -2968,8 +3035,8 @@ func (c *typeConv) loadType(dtype dwarf.Type, pos token.Pos, parent string) *Typ
 			fatalf("%s: unexpected: %d-bit uint type - %s", lineno(pos), dt.BitSize, dtype)
 		}
 
-		if t.Align = t.Size; t.Align >= c.ptrSize {
-			t.Align = c.ptrSize
+		if t.Align = t.Size; t.Align >= c.maxAlign {
+			t.Align = c.maxAlign
 		}
 
 		switch t.Size {

@@ -15,6 +15,7 @@ import (
 	"internal/buildcfg"
 	"io"
 	"math"
+	"strings"
 )
 
 var Register = map[string]int16{
@@ -1616,6 +1617,9 @@ var notUsePC_B = map[string]bool{
 	"wasm_resume":             true,
 	"wasm_host_loop":          true,
 	"wasm_unwind_stop":        true,
+	"_cgo_topofstack":         true,
+	"crosscall2":              true,
+	"__main_argc_argv_envp":   true,
 }
 
 func assemble(ctxt *obj.Link, s *obj.LSym, newprog obj.ProgAlloc) {
@@ -1650,14 +1654,24 @@ func assemble(ctxt *obj.Link, s *obj.LSym, newprog obj.ProgAlloc) {
 	// Function starts with declaration of locals: numbers and types.
 	// Some functions use a special calling convention.
 	// Keep in sync with notUsePC_B and with wasmFuncTypes in cmd/link/internal/wasm.
-	switch s.Name {
+	name := s.Name
+	if strings.HasPrefix(name, "_cgo_libc_") {
+		// The libc adapters in runtime/cgo/asm_unix_wasm32.s, which share
+		// the native signature int32(void*).
+		name = "_cgo_libc_"
+	}
+	switch name {
 	case "_rt0_wasm_js", "_rt0_wasm_wasip1", "_rt0_wasm_wasip1_lib",
 		"_rt0_wasm32_linux", "_rt0_wasm32_wasip1", "_rt0_wasm32_wasip1_lib",
 		"wasm_export_run", "wasm_export_resume", "wasm_export_getsp",
 		"runtime.wasmDiv", "runtime.wasmTruncS", "runtime.wasmTruncU", "memeqbody",
 		"wasm_unwind_stop",
+		"_cgo_topofstack", "crosscall2", "__main_argc_argv_envp", "_cgo_libc_",
 		"syscall.wasmExecChild":
 		varDecls = []*varDecl{}
+		useAssemblyRegMap()
+	case "runtime/cgo.cgoCallTrampoline":
+		varDecls = []*varDecl{{count: 4, typ: i32}} // R1-R4
 		useAssemblyRegMap()
 	case "wasm_scheduler_loop":
 		varDecls = []*varDecl{{count: 1, typ: i32}} // R0
