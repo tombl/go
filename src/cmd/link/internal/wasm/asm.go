@@ -34,19 +34,20 @@ const (
 )
 
 const (
-	sectionCustom   = 0
-	sectionType     = 1
-	sectionImport   = 2
-	sectionFunction = 3
-	sectionTable    = 4
-	sectionMemory   = 5
-	sectionTag      = 13
-	sectionGlobal   = 6
-	sectionExport   = 7
-	sectionStart    = 8
-	sectionElement  = 9
-	sectionCode     = 10
-	sectionData     = 11
+	sectionCustom    = 0
+	sectionType      = 1
+	sectionImport    = 2
+	sectionFunction  = 3
+	sectionTable     = 4
+	sectionMemory    = 5
+	sectionTag       = 13
+	sectionGlobal    = 6
+	sectionExport    = 7
+	sectionStart     = 8
+	sectionElement   = 9
+	sectionCode      = 10
+	sectionData      = 11
+	sectionDataCount = 12
 )
 
 // wasm32State holds function-table state for one linker invocation.
@@ -160,12 +161,15 @@ var wasmFuncTypes = map[string]*wasmFuncType{
 	"_rt0_wasm32_wasip1":      {Params: []byte{}},
 	"_rt0_wasm32_wasip1_lib":  {Params: []byte{}},
 	"_rt0_wasm_js":            {Params: []byte{}},                                         //
+	"_rt0_wasm32_linux":       {Params: []byte{}},                                         //
 	"_rt0_wasm_wasip1":        {Params: []byte{}},                                         //
 	"_rt0_wasm_wasip1_lib":    {Params: []byte{}},                                         //
 	"wasm_export__start":      {},                                                         //
 	"wasm_export_run":         {Params: []byte{I32, I32}},                                 // argc, argv
 	"wasm_export_resume":      {Params: []byte{}},                                         //
 	"wasm_export_getsp":       {Results: []byte{I32}},                                     // sp
+	"runtime.wasmMstart":      {Params: []byte{I32}},                                      // mp
+	"runtime.wasmSigtramp":    {Params: []byte{I32, I32}},                                 // handler, signal
 	"wasm_pc_f_loop":          {Params: []byte{}},                                         //
 	"wasm_pc_f_loop_export":   {Params: []byte{I32}},                                      // stop PC_F or logical PC token
 	"runtime.wasmDiv":         {Params: []byte{I64, I64}, Results: []byte{I64}},           // x, y -> x/y
@@ -298,6 +302,11 @@ type wasmDataSect struct {
 	data []byte
 }
 
+type dataSegment struct {
+	offset int32
+	data   []byte
+}
+
 var dataSects []wasmDataSect
 
 func asmb(ctxt *ld.Link, ldr *loader.Loader) {
@@ -325,6 +334,9 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
 
 	if buildcfg.GOWASM.StackSwitch {
 		initStackSwitchingTypes(&types)
+	}
+	if buildcfg.GOOS == "linux" && buildcfg.GOWASM.StackSwitch {
+		ld.Exitf("GOWASM=stackswitch is not supported on linux")
 	}
 
 	// collect host imports (functions that get imported from the WebAssembly host, usually JavaScript)
@@ -396,6 +408,11 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
 				rs := r.Sym()
 				switch r.Type() {
 				case objabi.R_ADDR:
+					if ldr.SymType(rs) == sym.Sxxx || ldr.SymType(rs) == sym.SHOSTOBJ {
+						// This writer bypasses the generic relocation pass and
+						// its check for undefined targets.
+						ldr.Errorf(fn, "relocation target %s not defined", ldr.SymName(rs))
+					}
 					writeSleb128(wfn, wasmRelocValue(ldr.SymValue(rs), r.Add(), r.Siz()))
 				case objabi.R_WASMPC:
 					var handle uint32
@@ -450,6 +467,37 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
 		fns[i] = &wasmFunc{Name: name, Type: typ, Code: wfn.Bytes()}
 	}
 
+	var dataSegments []*dataSegment
+	linuxStartIndex := -1
+	if buildcfg.GOOS == "linux" {
+		// Linear memory is imported and shared between threads, so data
+		// segments are passive and copied in once by the main instance.
+		dataSegments = collectDataSegments()
+		nullType := lookupType(&wasmFuncType{}, &types)
+		initIndex := len(hostImports) + len(fns)
+		fns = append(fns, &wasmFunc{
+			Name: "wasm_linux_init_memory",
+			Type: nullType,
+			Code: linuxMemoryInitCode(dataSegments),
+		})
+
+		entry := ldr.Lookup("_rt0_wasm32_linux", 0)
+		if entry == 0 {
+			ld.Errorf("_rt0_wasm32_linux is not defined")
+		}
+		entryIdx, ok := funcIndexes[ldr.SymValue(entry)]
+		if !ok {
+			ldr.Errorf(entry, "entry point is not a defined WebAssembly function")
+		}
+		entryIndex := len(hostImports) + int(entryIdx)
+		linuxStartIndex = len(hostImports) + len(fns)
+		fns = append(fns, &wasmFunc{
+			Name: "_start",
+			Type: nullType,
+			Code: linuxStartCode(initIndex, entryIndex),
+		})
+	}
+
 	ctxt.Out.Write([]byte{0x00, 0x61, 0x73, 0x6d}) // magic
 	ctxt.Out.Write([]byte{0x01, 0x00, 0x00, 0x00}) // version
 
@@ -459,20 +507,25 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
 	}
 
 	writeTypeSec(ctxt, types)
-	writeImportSec(ctxt, hostImports)
+	writeImportSec(ctxt, ldr, hostImports)
 	writeFunctionSec(ctxt, fns)
 	tableOffset := uint32(0)
 	if ctxt.Arch.PtrSize == 4 {
 		tableOffset = 1 // zero is the nil function handle
 	}
 	writeTableSec(ctxt, fns, tableOffset)
-	writeMemorySec(ctxt, ldr)
+	if buildcfg.GOOS != "linux" {
+		writeMemorySec(ctxt, ldr)
+	}
 	writeTagSec(ctxt)
 	writeGlobalSec(ctxt)
-	writeExportSec(ctxt, ldr, len(hostImports), funcIndexes)
+	writeExportSec(ctxt, ldr, len(hostImports), funcIndexes, linuxStartIndex)
 	writeElementSec(ctxt, uint64(len(hostImports)), tableOffset, uint64(len(fns)))
+	if buildcfg.GOOS == "linux" {
+		writeDataCountSec(ctxt, len(dataSegments))
+	}
 	writeCodeSec(ctxt, fns)
-	writeDataSec(ctxt)
+	writeDataSec(ctxt, dataSegments)
 	writeProducerSec(ctxt)
 	if !*ld.FlagS {
 		writeNameSec(ctxt, len(hostImports), fns)
@@ -588,12 +641,16 @@ func writeValTypes(w io.ByteWriter, vs []byte) {
 	}
 }
 
-// writeImportSec writes the section that lists the functions that get
-// imported from the WebAssembly host, usually JavaScript.
-func writeImportSec(ctxt *ld.Link, hostImports []*wasmFunc) {
+// writeImportSec writes the section that lists values imported from the
+// WebAssembly host.
+func writeImportSec(ctxt *ld.Link, ldr *loader.Loader, hostImports []*wasmFunc) {
 	sizeOffset := writeSecHeader(ctxt, sectionImport)
 
-	writeUleb128(ctxt.Out, uint64(len(hostImports))) // number of imports
+	n := len(hostImports)
+	if buildcfg.GOOS == "linux" {
+		n++ // env.memory
+	}
+	writeUleb128(ctxt.Out, uint64(n))
 	for _, fn := range hostImports {
 		if fn.Module != "" {
 			writeName(ctxt.Out, fn.Module)
@@ -603,6 +660,23 @@ func writeImportSec(ctxt *ld.Link, hostImports []*wasmFunc) {
 		writeName(ctxt.Out, fn.Name)
 		ctxt.Out.WriteByte(0x00) // func import
 		writeUleb128(ctxt.Out, uint64(fn.Type))
+	}
+	if buildcfg.GOOS == "linux" {
+		dataEnd := uint64(ldr.SymValue(ldr.Lookup("runtime.end", 0)))
+		initialSize := dataEnd + 1<<20 // room for runtime initialization
+		initialPages := (initialSize + wasmPageSize - 1) / wasmPageSize
+		// As in writeMemorySec, keep linear memory below the logical PCs.
+		maxPages := uint64(ldr.SymValue(ldr.Lookup("runtime.text", 0))) / wasmPageSize
+		if initialPages > maxPages {
+			ld.Exitf("wasm32 initial linear memory needs %d pages, only %d fit below logical PCs", initialPages, maxPages)
+		}
+
+		writeName(ctxt.Out, "env")
+		writeName(ctxt.Out, "memory")
+		ctxt.Out.WriteByte(0x02) // memory import
+		ctxt.Out.WriteByte(0x03) // has maximum, shared
+		writeUleb128(ctxt.Out, initialPages)
+		writeUleb128(ctxt.Out, maxPages)
 	}
 
 	writeSecSize(ctxt, sizeOffset)
@@ -733,7 +807,7 @@ func writeGlobalSec(ctxt *ld.Link) {
 // writeExportSec writes the section that declares exports.
 // Exports can be accessed by the WebAssembly host, usually JavaScript.
 // The wasm_export_* functions and the linear memory get exported.
-func writeExportSec(ctxt *ld.Link, ldr *loader.Loader, lenHostImports int, funcIndexes map[int64]uint32) {
+func writeExportSec(ctxt *ld.Link, ldr *loader.Loader, lenHostImports int, funcIndexes map[int64]uint32, linuxStartIndex int) {
 	sizeOffset := writeSecHeader(ctxt, sectionExport)
 	funcIndex := func(s loader.Sym) uint32 {
 		idx, ok := funcIndexes[ldr.SymValue(s)]
@@ -744,6 +818,14 @@ func writeExportSec(ctxt *ld.Link, ldr *loader.Loader, lenHostImports int, funcI
 	}
 
 	switch buildcfg.GOOS {
+	case "linux":
+		writeUleb128(ctxt.Out, 2)
+		writeName(ctxt.Out, "_start")
+		ctxt.Out.WriteByte(0x00) // function export
+		writeUleb128(ctxt.Out, uint64(linuxStartIndex))
+		writeName(ctxt.Out, "__indirect_function_table")
+		ctxt.Out.WriteByte(0x01) // table export
+		writeUleb128(ctxt.Out, 0)
 	case "wasip1":
 		writeUleb128(ctxt.Out, uint64(2+len(ldr.WasmExports))) // number of exports
 		var entry, entryExpName string
@@ -834,15 +916,7 @@ func writeCodeSec(ctxt *ld.Link, fns []*wasmFunc) {
 	writeSecSize(ctxt, sizeOffset)
 }
 
-// writeDataSec writes the section that provides data that will be used to initialize the linear memory.
-func writeDataSec(ctxt *ld.Link) {
-	sizeOffset := writeSecHeader(ctxt, sectionData)
-
-	type dataSegment struct {
-		offset int32
-		data   []byte
-	}
-
+func collectDataSegments() []*dataSegment {
 	// Omit blocks of zeroes and instead emit data segments with offsets skipping the zeroes.
 	// This reduces the size of the WebAssembly binary. We use 8 bytes as an estimate for the
 	// overhead of adding a new segment (same as wasm-opt's memory-packing optimization uses).
@@ -895,12 +969,62 @@ func writeDataSec(ctxt *ld.Link) {
 			offset += zeroEnd
 		}
 	}
+	return segments
+}
+
+// linuxMemoryInitCode initializes linear memory from segments.
+func linuxMemoryInitCode(segments []*dataSegment) []byte {
+	w := new(bytes.Buffer)
+	writeUleb128(w, 0) // local declarations
+	for i, seg := range segments {
+		writeI32Const(w, seg.offset)
+		writeI32Const(w, 0)
+		writeI32Const(w, int32(len(seg.data)))
+		w.WriteByte(0xfc)
+		writeUleb128(w, 8) // memory.init
+		writeUleb128(w, uint64(i))
+		writeUleb128(w, 0) // memory index
+		w.WriteByte(0xfc)
+		writeUleb128(w, 9) // data.drop
+		writeUleb128(w, uint64(i))
+	}
+	w.WriteByte(0x0b) // end
+	return w.Bytes()
+}
+
+func linuxStartCode(initIndex, entryIndex int) []byte {
+	w := new(bytes.Buffer)
+	writeUleb128(w, 0) // local declarations
+	w.WriteByte(0x10)  // call
+	writeUleb128(w, uint64(initIndex))
+	w.WriteByte(0x10) // call
+	writeUleb128(w, uint64(entryIndex))
+	w.WriteByte(0x0b) // end
+	return w.Bytes()
+}
+
+func writeDataCountSec(ctxt *ld.Link, count int) {
+	sizeOffset := writeSecHeader(ctxt, sectionDataCount)
+	writeUleb128(ctxt.Out, uint64(count))
+	writeSecSize(ctxt, sizeOffset)
+}
+
+// writeDataSec writes the section that provides data used to initialize linear memory.
+func writeDataSec(ctxt *ld.Link, segments []*dataSegment) {
+	sizeOffset := writeSecHeader(ctxt, sectionData)
+	if segments == nil {
+		segments = collectDataSegments()
+	}
 
 	writeUleb128(ctxt.Out, uint64(len(segments))) // number of data entries
 	for _, seg := range segments {
-		writeUleb128(ctxt.Out, 0) // memidx
-		writeI32Const(ctxt.Out, seg.offset)
-		ctxt.Out.WriteByte(0x0b) // end
+		if buildcfg.GOOS == "linux" {
+			writeUleb128(ctxt.Out, 1) // passive segment
+		} else {
+			writeUleb128(ctxt.Out, 0) // active segment, memory index 0
+			writeI32Const(ctxt.Out, seg.offset)
+			ctxt.Out.WriteByte(0x0b) // end
+		}
 		writeUleb128(ctxt.Out, uint64(len(seg.data)))
 		ctxt.Out.Write(seg.data)
 	}
