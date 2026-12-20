@@ -112,6 +112,7 @@ var bootstrapDirs = []string{
 	"cmd/internal/telemetry",
 	"cmd/internal/telemetry/counter",
 	"cmd/internal/test2json",
+	"cmd/internal/wasmobj",
 	"cmd/link",
 	"cmd/link/internal/...",
 	"cmd/preprofile",

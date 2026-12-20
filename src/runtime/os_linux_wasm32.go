@@ -83,13 +83,61 @@ var (
 )
 
 // wasmInit establishes the main instance's Go stack bounds before the
-// scheduler starts.
+// scheduler starts. In a cgo binary, musl already owns process startup at
+// this point.
 func wasmInit() {
 	lo := uintptr(unsafe.Pointer(&wasmStack))
 	g0.stack.lo = lo
 	g0.stack.hi = lo + unsafe.Sizeof(wasmStack)
 	g0.stackguard0 = lo + stackGuard
 	g0.stackguard1 = g0.stackguard0
+	if _cgo_init != nil {
+		wasmCgoInit(wasmCFuncIndex(uintptr(_cgo_init)), uintptr(unsafe.Pointer(&g0)))
+	}
+}
+
+func wasmCgoInit(fn, gp uintptr)
+
+//go:linknamestd asmcgocall_no_g
+//go:noescape
+func asmcgocall_no_g(fn, arg unsafe.Pointer)
+
+// wasmCFuncIndex returns the table index of the function whose entry PC is
+// pc. Go refers to a C function by its address, a logical PC, while C
+// function pointers are table indices, like wasm32 Go function values.
+// Unlike funcHandle, this does not need the function's pclntab entry.
+//
+//go:linknamestd wasmCFuncIndex
+//go:nosplit
+func wasmCFuncIndex(pc uintptr) uintptr {
+	count := wasmFuncCount()
+	base := wasmFuncEntryAddr()
+	lo, hi := uintptr(1), count+1
+	for lo < hi {
+		mid := lo + (hi-lo)/2
+		if uintptr(*(*uint32)(unsafe.Pointer(base + mid*4))) < pc {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	if lo > count || uintptr(*(*uint32)(unsafe.Pointer(base + lo*4))) != pc {
+		throw("wasm32: not a function entry")
+	}
+	return lo
+}
+
+// cgoCrosscall2Wasm is the native WebAssembly entry for callbacks generated
+// by cmd/cgo. A C function pointer is a table index, which is also a wasm32
+// Go function value.
+//
+// The compiler-generated wasm export wrapper is important here: it drives the
+// continuation loop if cgocallbackg schedules or grows the Go stack.
+//
+//go:nosplit
+//go:wasmexport crosscall2
+func cgoCrosscall2Wasm(fn, frame uint32, _ int32, ctxt uint32) {
+	cgocallback(uintptr(fn), uintptr(frame), uintptr(ctxt))
 }
 
 //go:wasmimport linux copy_siginfo
