@@ -322,7 +322,7 @@ func main() {
 	if err == nil {
 		t.Fatalf("expected build to fail, but it succeeded")
 	}
-	if !strings.Contains(string(out), "main.main: call to undefined function main.missingFuncImpl") {
+	if !strings.Contains(string(out), "main.main: direct call target is not a defined WebAssembly function: main.missingFuncImpl") {
 		t.Fatalf("unexpected build output:\n%s", out)
 	}
 }

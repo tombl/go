@@ -84,11 +84,11 @@ stdout '[/\\]ports[/\\]example.com[/\\]version@v1.1.0 true true true h1:VdPn'
 # The program only compiles against the prepared tree.
 [short] skip 'builds for linux/wasm32'
 go build -o m.wasm .
-grep -q 'wasmports=example.com/version@v1.1.0=h1:voqGOEA7oxM5UYBD\+FXzCNNkoHNIUQyGmEDW\+lOICbo=' m.wasm
+grep -q 'wasmports=example.com/version@v1.1.0=h1:x6O1dBzrGCl2d7UHKXD5ksJqkDF0eY8FrtMm8fm3GtU=' m.wasm
 
 # Record the port even when it supplies the command itself.
 go build -o cmd.wasm example.com/version/cmd
-grep -q 'wasmports=example.com/version@v1.1.0=h1:voqGOEA7oxM5UYBD\+FXzCNNkoHNIUQyGmEDW\+lOICbo=' cmd.wasm
+grep -q 'wasmports=example.com/version@v1.1.0=h1:x6O1dBzrGCl2d7UHKXD5ksJqkDF0eY8FrtMm8fm3GtU=' cmd.wasm
 
 env GOWASMPORTS=
 ! go build -o m.wasm .
@@ -119,11 +119,11 @@ package version
 module example.com/version
 -- ports/ok.txt --
 # module version upstream-hash port-hash
-example.com/version v1.1.0 h1:VdPnGmIF1NJrntStkxGrF3L/OfhaL567VzCjncGUgtM= h1:voqGOEA7oxM5UYBD+FXzCNNkoHNIUQyGmEDW+lOICbo=
+example.com/version v1.1.0 h1:VdPnGmIF1NJrntStkxGrF3L/OfhaL567VzCjncGUgtM= h1:x6O1dBzrGCl2d7UHKXD5ksJqkDF0eY8FrtMm8fm3GtU=
 -- ports/missing.txt --
 example.com/version v1.0.0 h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
 -- ports/identity.txt --
-example.com/version v1.1.0 h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= h1:voqGOEA7oxM5UYBD+FXzCNNkoHNIUQyGmEDW+lOICbo=
+example.com/version v1.1.0 h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= h1:x6O1dBzrGCl2d7UHKXD5ksJqkDF0eY8FrtMm8fm3GtU=
 -- ports/tampered.txt --
 example.com/version v1.1.0 h1:VdPnGmIF1NJrntStkxGrF3L/OfhaL567VzCjncGUgtM= h1:VdPnGmIF1NJrntStkxGrF3L/OfhaL567VzCjncGUgtM=
 -- ports/example.com/version@v1.1.0/version.go --
