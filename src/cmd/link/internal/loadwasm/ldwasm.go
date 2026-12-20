@@ -12,10 +12,10 @@ import (
 	"cmd/internal/obj"
 	"cmd/internal/objabi"
 	"cmd/internal/sys"
+	"cmd/internal/wasmobj"
 	"cmd/link/internal/loader"
 	"cmd/link/internal/sym"
 	"fmt"
-	"internal/wasmobj"
 )
 
 // Load loads one relocatable WebAssembly object. The Go linker remains the

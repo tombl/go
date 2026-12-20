@@ -20,7 +20,6 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"internal/wasmobj"
 	"internal/xcoff"
 	"math"
 	"os"
@@ -34,6 +33,7 @@ import (
 	"unicode/utf8"
 
 	"cmd/internal/quoted"
+	"cmd/internal/wasmobj"
 )
 
 var debugDefine = flag.Bool("debug-define", false, "print relevant #defines")
