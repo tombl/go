@@ -50,6 +50,8 @@ const (
 	_CLOCK_REALTIME  = 0
 	_CLOCK_MONOTONIC = 1
 
+	_SIGHUP  = 1
+	_SIGINT  = 2
 	_SIGPIPE = 13
 	_SIGSEGV = 11
 
@@ -258,10 +260,33 @@ func minit()         {}
 func unminit()       {}
 func mdestroy(mp *m) {}
 
-// Catch SIGPIPE before a failed write can terminate the process. The os
-// package decides whether EPIPE on stdout or stderr should be fatal.
 func initsig(bool) {
-	sigenable(_SIGPIPE)
+	for sig := uint32(0); sig < _NSIG; sig++ {
+		if alwaysHandled(sig) {
+			sigenable(sig)
+		}
+	}
+	// A program started by nohup keeps ignoring SIGHUP.
+	for _, sig := range [...]uint32{_SIGHUP, _SIGINT} {
+		if getsig(sig) == 1 {
+			sigInitIgnored(sig)
+		}
+	}
+}
+
+// alwaysHandled reports whether sig keeps its handler when os/signal doesn't
+// want it. By default these signals would end the process, but in a Go program
+// they do nothing. They are those with _SigNotify but not _SigKill in sigtable.
+// For SIGPIPE, the os package decides whether EPIPE on stdout or stderr should
+// be fatal.
+//
+//go:nosplit
+func alwaysHandled(sig uint32) bool {
+	switch sig {
+	case 10, 12, _SIGPIPE, 14, 24, 25, 26, 27, 29, 30:
+		return true
+	}
+	return sig >= 35 && sig < _NSIG
 }
 
 func signame(uint32) string { return "" }
@@ -279,7 +304,12 @@ func wasmSignalHandler(sig uint32) {
 	if wasmCopySiginfo(unsafe.Pointer(&info[0])) != 0 {
 		return
 	}
-	sigsend(sig)
+	if !sigsend(sig) && !alwaysHandled(sig) {
+		// Stop or Reset has restored the old action since the signal arrived.
+		// Send it again, so that action happens when this handler returns.
+		tid, _, _ := linuxsys.Syscall6(_SYS_GETTID, 0, 0, 0, 0, 0, 0)
+		linuxsys.Syscall6(_SYS_TKILL, tid, uintptr(sig), 0, 0, 0, 0)
+	}
 }
 
 //go:nowritebarrierrec
@@ -356,8 +386,7 @@ func canNotify(sig uint32) bool {
 }
 
 func sigdisable(sig uint32) {
-	// Stop and Reset must leave ordinary writes returning EPIPE.
-	if sig == _SIGPIPE {
+	if alwaysHandled(sig) {
 		sigenable(sig)
 		return
 	}
