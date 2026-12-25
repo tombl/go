@@ -343,20 +343,32 @@ func getfp() uintptr { return 0 }
 
 func setProcessCPUProfiler(int32) {}
 func setThreadCPUProfiler(int32)  {}
+
+// canNotify reports whether os/signal may change what sig does. Notify and
+// Reset without arguments call with every number from 0. The kernel refuses 0,
+// SIGKILL and SIGSTOP, and the C library uses 32 to 34. See sigtable.
+func canNotify(sig uint32) bool {
+	switch sig {
+	case 0, 9, 19, 32, 33, 34:
+		return false
+	}
+	return sig < _NSIG
+}
+
 func sigdisable(sig uint32) {
 	// Stop and Reset must leave ordinary writes returning EPIPE.
 	if sig == _SIGPIPE {
 		sigenable(sig)
 		return
 	}
-	if sig >= _NSIG {
+	if !canNotify(sig) {
 		return
 	}
 	atomic.Store(&handlingSig[sig], 0)
 	setsig(sig, atomic.Loaduintptr(&fwdSig[sig]))
 }
 func sigenable(sig uint32) {
-	if sig >= _NSIG {
+	if !canNotify(sig) {
 		return
 	}
 	if atomic.Cas(&handlingSig[sig], 0, 1) {
@@ -365,7 +377,7 @@ func sigenable(sig uint32) {
 	}
 }
 func sigignore(sig uint32) {
-	if sig >= _NSIG {
+	if !canNotify(sig) {
 		return
 	}
 	atomic.Store(&handlingSig[sig], 0)
