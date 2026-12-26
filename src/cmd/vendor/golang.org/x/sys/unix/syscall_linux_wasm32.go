@@ -7,7 +7,7 @@
 // The wasm32 kernel is an asm-generic 32-bit Linux. It takes i386-style
 // 32-bit argument slots, so zsyscall_linux_wasm32.go is generated with
 // mksyscall -l32, and its __NR3264_* entries are the 32-bit variants (llseek,
-// statfs64, ftruncate64, mmap2, sync_file_range2). Timespec and Timeval
+// statfs64, ftruncate64, sync_file_range2). Timespec and Timeval
 // follow musl's time64 layout, so time-carrying calls use the *_time64
 // entries, and structures the kernel only offers with 32-bit timevals are
 // converted here.
@@ -126,10 +126,6 @@ func SyncFileRange(fd int, off int64, n int64, flags int) error {
 
 //sys	Truncate(path string, length int64) (err error)
 
-func Ustat(dev int, ubuf *Ustat_t) (err error) {
-	return ENOSYS
-}
-
 //sys	accept4(s int, rsa *RawSockaddrAny, addrlen *_Socklen, flags int) (fd int, err error)
 //sys	bind(s int, addr unsafe.Pointer, addrlen _Socklen) (err error)
 //sys	connect(s int, addr unsafe.Pointer, addrlen _Socklen) (err error)
@@ -143,17 +139,6 @@ func Ustat(dev int, ubuf *Ustat_t) (err error) {
 //sysnb	getsockname(fd int, rsa *RawSockaddrAny, addrlen *_Socklen) (err error)
 //sys	recvfrom(fd int, p []byte, flags int, from *RawSockaddrAny, fromlen *_Socklen) (n int, err error)
 //sys	sendto(s int, buf []byte, flags int, to unsafe.Pointer, addrlen _Socklen) (err error)
-
-// The kernel's mmap entry is mmap2, which takes the offset in pages.
-//sys	mmap2(addr uintptr, length uintptr, prot int, flags int, fd int, pageOffset uintptr) (xaddr uintptr, err error) = SYS_MMAP
-
-func mmap(addr uintptr, length uintptr, prot int, flags int, fd int, offset int64) (xaddr uintptr, err error) {
-	page := uintptr(offset / 4096)
-	if offset != int64(page)*4096 {
-		return 0, EINVAL
-	}
-	return mmap2(addr, length, prot, flags, fd, page)
-}
 
 func Gettimeofday(tv *Timeval) (err error) {
 	var ts Timespec

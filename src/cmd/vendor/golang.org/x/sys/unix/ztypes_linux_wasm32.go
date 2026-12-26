@@ -19,9 +19,9 @@ type (
 )
 
 type Timespec struct {
-	Sec  int64
-	Nsec int32
-	_    [4]byte
+	Sec       int64
+	Nsec      int32
+	Pad_cgo_0 [4]byte
 }
 
 type KernelTimespec struct {
