@@ -4,11 +4,6 @@
 package syscall
 
 const (
-	// Linux/wasm deliberately has no mmap family. Keep the generated syscall
-	// wrappers buildable with out-of-range numbers that the kernel rejects.
-	SYS_MMAP   = 1024
-	SYS_MUNMAP = 1025
-
 	SYS_SYNC_FILE_RANGE = 84
 
 	SYS_IO_SETUP                     = 0

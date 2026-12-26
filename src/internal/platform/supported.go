@@ -78,7 +78,10 @@ func FIPS140Supported(goos, goarch string) bool {
 // ('go test -fuzz=.').
 func FuzzSupported(goos, goarch string) bool {
 	switch goos {
-	case "darwin", "freebsd", "linux", "openbsd", "windows":
+	case "linux":
+		// The fuzzer shares memory with its workers, and wasm32 can't map any.
+		return goarch != "wasm32"
+	case "darwin", "freebsd", "openbsd", "windows":
 		return true
 	default:
 		return false
