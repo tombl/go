@@ -815,3 +815,65 @@ func TestLandlockRestrictSelf(t *testing.T) {
 		})
 	}
 }
+
+// controllingTTY returns the tty_nr field of a /proc/pid/stat file,
+// which is 0 for a process without a controlling terminal.
+func controllingTTY(t *testing.T, stat []byte) string {
+	t.Helper()
+	// The fields after the command name: state, ppid, pgrp, session, tty_nr.
+	f := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+	if len(f) < 5 {
+		t.Fatalf("unexpected /proc/self/stat: %q", stat)
+	}
+	return f[4]
+}
+
+func TestNoctty(t *testing.T) {
+	testenv.MustHaveExecPath(t, "cat")
+
+	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	if err != nil {
+		t.Skipf("couldn't open /dev/tty: %s", err)
+	}
+	defer tty.Close()
+
+	self := func() string {
+		stat, err := os.ReadFile("/proc/self/stat")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return controllingTTY(t, stat)
+	}
+	parent := self()
+
+	for _, noctty := range []bool{false, true} {
+		cmd := testenv.Command(t, "cat", "/proc/self/stat")
+		cmd.Stdin = tty
+		cmd.SysProcAttr = &syscall.SysProcAttr{Noctty: noctty}
+		stat, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("Noctty=%t: %v", noctty, err)
+		}
+		want := parent
+		if noctty {
+			want = "0"
+		}
+		if got := controllingTTY(t, stat); got != want {
+			t.Errorf("Noctty=%t: child's controlling terminal is %s, want %s", noctty, got, want)
+		}
+	}
+
+	if got := self(); got != parent {
+		t.Errorf("parent's controlling terminal changed from %s to %s", parent, got)
+	}
+}
+
+func TestNocttyNotATerminal(t *testing.T) {
+	testenv.MustHaveExecPath(t, "cat")
+
+	cmd := testenv.Command(t, "cat") // Its standard input is /dev/null.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Noctty: true}
+	if err := cmd.Run(); !errors.Is(err, syscall.ENOTTY) {
+		t.Errorf("got error %v, want %v", err, syscall.ENOTTY)
+	}
+}

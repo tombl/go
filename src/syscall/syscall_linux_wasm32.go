@@ -42,6 +42,10 @@ type wasmExecArgs struct {
 	fileCount uint32
 	errorFD   int32
 	sigmask   [2]uint32
+
+	// Copied from SysProcAttr.
+	setsid, setpgid, setctty, noctty, foreground bool
+	ctty, pgid                                   int32
 }
 
 type wasmSigaction struct {
@@ -56,8 +60,7 @@ func wasmExecChild()
 var wasmExecChildFunc = wasmExecChild
 
 func wasmForkAndExec(argv0 *byte, argv, envv []*byte, chroot, dir *byte, attr *ProcAttr, sys *SysProcAttr, pipe int) (pid int, err Errno) {
-	if sys.Credential != nil || sys.Ptrace || sys.Setsid || sys.Setpgid || sys.Setctty || sys.Noctty || sys.Foreground ||
-		sys.Pdeathsig != 0 || sys.Cloneflags != 0 || sys.Unshareflags != 0 || len(sys.UidMappings) != 0 ||
+	if sys.Credential != nil || sys.Ptrace || sys.Pdeathsig != 0 || sys.Cloneflags != 0 || sys.Unshareflags != 0 || len(sys.UidMappings) != 0 ||
 		len(sys.GidMappings) != 0 || len(sys.AmbientCaps) != 0 || sys.UseCgroupFD || sys.PidFD != nil {
 		return 0, EOPNOTSUPP
 	}
@@ -110,6 +113,14 @@ func wasmForkAndExec(argv0 *byte, argv, envv []*byte, chroot, dir *byte, attr *P
 		chroot:    chroot,
 		fileCount: uint32(len(childFiles)),
 		errorFD:   int32(childErrorFD),
+
+		setsid:     sys.Setsid,
+		setpgid:    sys.Setpgid,
+		setctty:    sys.Setctty,
+		noctty:     sys.Noctty,
+		foreground: sys.Foreground,
+		ctty:       int32(sys.Ctty),
+		pgid:       int32(sys.Pgid),
 	}
 	if len(childFiles) != 0 {
 		args.files = &childFiles[0]
@@ -162,6 +173,30 @@ func wasmForkAndExec(argv0 *byte, argv, envv []*byte, chroot, dir *byte, attr *P
 //go:nosplit
 //go:norace
 func wasmExecChildGo(args *wasmExecArgs) {
+	// As in forkAndExecInChild1, the new session or process group comes
+	// first. All signals are still blocked, so moving a process group to the
+	// foreground from the background does not stop this child.
+	if args.setsid {
+		if _, _, errno := RawSyscall(SYS_SETSID, 0, 0, 0); errno != 0 {
+			wasmExecChildError(args, errno)
+		}
+	}
+	if args.setpgid || args.foreground {
+		if _, _, errno := RawSyscall(SYS_SETPGID, 0, uintptr(args.pgid), 0); errno != 0 {
+			wasmExecChildError(args, errno)
+		}
+	}
+	if args.foreground {
+		// Here Ctty is still a descriptor of the parent.
+		pgrp := args.pgid
+		if pgrp == 0 {
+			pid, _ := rawSyscallNoError(SYS_GETPID, 0, 0, 0)
+			pgrp = int32(pid)
+		}
+		if _, _, errno := RawSyscall(SYS_IOCTL, uintptr(args.ctty), uintptr(TIOCSPGRP), uintptr(unsafe.Pointer(&pgrp))); errno != 0 {
+			wasmExecChildError(args, errno)
+		}
+	}
 	files := unsafe.Slice(args.files, args.fileCount)
 	for target, source := range files {
 		if source < 0 {
@@ -180,6 +215,17 @@ func wasmExecChildGo(args *wasmExecArgs) {
 	}
 	if args.dir != nil {
 		if _, _, errno := RawSyscall(SYS_CHDIR, uintptr(unsafe.Pointer(args.dir)), 0, 0); errno != 0 {
+			wasmExecChildError(args, errno)
+		}
+	}
+	if args.noctty {
+		if _, _, errno := RawSyscall(SYS_IOCTL, 0, uintptr(TIOCNOTTY), 0); errno != 0 {
+			wasmExecChildError(args, errno)
+		}
+	}
+	if args.setctty {
+		// Here Ctty is a descriptor of the child.
+		if _, _, errno := RawSyscall(SYS_IOCTL, uintptr(args.ctty), uintptr(TIOCSCTTY), 1); errno != 0 {
 			wasmExecChildError(args, errno)
 		}
 	}
