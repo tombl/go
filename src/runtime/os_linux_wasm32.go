@@ -262,21 +262,37 @@ func mdestroy(mp *m) {}
 
 func initsig(bool) {
 	for sig := uint32(0); sig < _NSIG; sig++ {
+		if !canNotify(sig) {
+			continue
+		}
 		if alwaysHandled(sig) {
 			sigenable(sig)
-		}
-	}
-	// A program started by nohup keeps ignoring SIGHUP.
-	for _, sig := range [...]uint32{_SIGHUP, _SIGINT} {
-		if getsig(sig) == 1 {
-			sigInitIgnored(sig)
+		} else if getsig(sig) == 1 {
+			if !staysIgnored(sig) {
+				setsig(sig, 0)
+			} else if sig == _SIGHUP || sig == _SIGINT {
+				sigInitIgnored(sig)
+			}
 		}
 	}
 }
 
+// staysIgnored reports whether a program that was started with sig ignored
+// keeps ignoring it. SIGHUP and SIGINT are for nohup, see sigInstallGoHandler.
+// 18, 20, 21 and 22 are SIGCONT, SIGTSTP, SIGTTIN and SIGTTOU, which initsig
+// leaves alone on other systems.
+func staysIgnored(sig uint32) bool {
+	switch sig {
+	case _SIGHUP, _SIGINT, 18, 20, 21, 22:
+		return true
+	}
+	return false
+}
+
 // alwaysHandled reports whether sig keeps its handler when os/signal doesn't
 // want it. By default these signals would end the process, but in a Go program
-// they do nothing. They are those with _SigNotify but not _SigKill in sigtable.
+// they do nothing. In sigtable they have _SigNotify, but not _SigKill, _SigThrow,
+// _SigIgn or _SigDefault.
 // For SIGPIPE, the os package decides whether EPIPE on stdout or stderr should
 // be fatal.
 //
@@ -386,15 +402,17 @@ func canNotify(sig uint32) bool {
 }
 
 func sigdisable(sig uint32) {
-	if alwaysHandled(sig) {
-		sigenable(sig)
+	if !canNotify(sig) || alwaysHandled(sig) {
 		return
 	}
-	if !canNotify(sig) {
-		return
+	// Reset does not undo Ignore, so leave a signal without our handler alone.
+	if atomic.Cas(&handlingSig[sig], 1, 0) {
+		var handler uintptr
+		if staysIgnored(sig) {
+			handler = atomic.Loaduintptr(&fwdSig[sig])
+		}
+		setsig(sig, handler)
 	}
-	atomic.Store(&handlingSig[sig], 0)
-	setsig(sig, atomic.Loaduintptr(&fwdSig[sig]))
 }
 func sigenable(sig uint32) {
 	if !canNotify(sig) {
