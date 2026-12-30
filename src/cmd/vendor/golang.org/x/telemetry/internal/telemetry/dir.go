@@ -150,7 +150,7 @@ func (d Dir) Mode() (string, time.Time) {
 // due to bugs in the current platform.
 //
 // TODO(rfindley): move to a more appropriate file.
-const DisabledOnPlatform = false ||
+const DisabledOnPlatform = (runtime.GOOS == "linux" && runtime.GOARCH == "wasm32") ||
 	// The following platforms could potentially be supported in the future:
 	runtime.GOOS == "openbsd" || // #60614
 	runtime.GOOS == "solaris" || // #60968 #60970
