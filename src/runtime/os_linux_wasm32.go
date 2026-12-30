@@ -50,6 +50,8 @@ const (
 	_CLOCK_REALTIME  = 0
 	_CLOCK_MONOTONIC = 1
 
+	_SIGHUP  = 1
+	_SIGINT  = 2
 	_SIGPIPE = 13
 	_SIGSEGV = 11
 
@@ -258,10 +260,49 @@ func minit()         {}
 func unminit()       {}
 func mdestroy(mp *m) {}
 
-// Catch SIGPIPE before a failed write can terminate the process. The os
-// package decides whether EPIPE on stdout or stderr should be fatal.
 func initsig(bool) {
-	sigenable(_SIGPIPE)
+	for sig := uint32(0); sig < _NSIG; sig++ {
+		if !canNotify(sig) {
+			continue
+		}
+		if alwaysHandled(sig) {
+			sigenable(sig)
+		} else if getsig(sig) == 1 {
+			if !staysIgnored(sig) {
+				setsig(sig, 0)
+			} else if sig == _SIGHUP || sig == _SIGINT {
+				sigInitIgnored(sig)
+			}
+		}
+	}
+}
+
+// staysIgnored reports whether a program that was started with sig ignored
+// keeps ignoring it. SIGHUP and SIGINT are for nohup, see sigInstallGoHandler.
+// 18, 20, 21 and 22 are SIGCONT, SIGTSTP, SIGTTIN and SIGTTOU, which initsig
+// leaves alone on other systems.
+func staysIgnored(sig uint32) bool {
+	switch sig {
+	case _SIGHUP, _SIGINT, 18, 20, 21, 22:
+		return true
+	}
+	return false
+}
+
+// alwaysHandled reports whether sig keeps its handler when os/signal doesn't
+// want it. By default these signals would end the process, but in a Go program
+// they do nothing. In sigtable they have _SigNotify, but not _SigKill, _SigThrow,
+// _SigIgn or _SigDefault.
+// For SIGPIPE, the os package decides whether EPIPE on stdout or stderr should
+// be fatal.
+//
+//go:nosplit
+func alwaysHandled(sig uint32) bool {
+	switch sig {
+	case 10, 12, _SIGPIPE, 14, 24, 25, 26, 27, 29, 30:
+		return true
+	}
+	return sig >= 35 && sig < _NSIG
 }
 
 func signame(uint32) string { return "" }
@@ -279,7 +320,12 @@ func wasmSignalHandler(sig uint32) {
 	if wasmCopySiginfo(unsafe.Pointer(&info[0])) != 0 {
 		return
 	}
-	sigsend(sig)
+	if !sigsend(sig) && !alwaysHandled(sig) {
+		// Stop or Reset has restored the old action since the signal arrived.
+		// Send it again, so that action happens when this handler returns.
+		tid, _, _ := linuxsys.Syscall6(_SYS_GETTID, 0, 0, 0, 0, 0, 0)
+		linuxsys.Syscall6(_SYS_TKILL, tid, uintptr(sig), 0, 0, 0, 0)
+	}
 }
 
 //go:nowritebarrierrec
@@ -356,16 +402,17 @@ func canNotify(sig uint32) bool {
 }
 
 func sigdisable(sig uint32) {
-	// Stop and Reset must leave ordinary writes returning EPIPE.
-	if sig == _SIGPIPE {
-		sigenable(sig)
+	if !canNotify(sig) || alwaysHandled(sig) {
 		return
 	}
-	if !canNotify(sig) {
-		return
+	// Reset does not undo Ignore, so leave a signal without our handler alone.
+	if atomic.Cas(&handlingSig[sig], 1, 0) {
+		var handler uintptr
+		if staysIgnored(sig) {
+			handler = atomic.Loaduintptr(&fwdSig[sig])
+		}
+		setsig(sig, handler)
 	}
-	atomic.Store(&handlingSig[sig], 0)
-	setsig(sig, atomic.Loaduintptr(&fwdSig[sig]))
 }
 func sigenable(sig uint32) {
 	if !canNotify(sig) {
